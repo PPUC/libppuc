@@ -122,6 +122,16 @@ Optional metadata parsed and exposed here:
   test (`SetDisableFastFlipForTests`) turns the mode off. Needs io-boards
   firmware 0.5.0; older firmware ignores the topic and keeps gating the
   flippers on game-on.
+- `inhibitSwitch: <n>` on a pwmOutput with a `fastFlipSwitch` → switch `n`
+  inhibits that output's fast-flip as the tilt switch inhibits every one (a
+  game switching its pop bumpers off for a mode). Sent as
+  `CONFIG_TOPIC_INHIBIT_SWITCH` before `CONFIG_TOPIC_TYPE`, and only when set;
+  `GetInhibitSwitch(coil)` reports it. The switch must be declared, or the
+  boards never see it: it is refused otherwise. It is meant to be on a board
+  declared `virtual: true`, asserted by `ppuc` with `SetSwitchState`; a wired
+  one gets a warning. Needs io-boards firmware 0.5.10 on the output's board:
+  `QueryBoardVersions()` warns about an older one, whose output stays live.
+  Covered by `tests/test_inhibit_switch.cpp`.
 - `romSpeed: true` on a motor → the ROM varies its speed by pulsing it. libppuc
   only reports them through `GetRomSpeedCoils`: `ppuc` measures the duty and calls
   `SetCoilPowerScale`, sent as `EVENT_SOURCE_POWER_SCALE` in a `kFrameTrigger`.

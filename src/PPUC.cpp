@@ -26,6 +26,10 @@ namespace {
 // The first io-boards firmware that knows kAdminGiProgram, as
 // PPUCBoardVersion::FirmwareOrdinal() orders versions.
 constexpr uint32_t kGiProgramFirmwareOrdinal = (0u << 16) | (5u << 8) | 9u;
+// The first that knows CONFIG_TOPIC_INHIBIT_SWITCH. An older board ignores it,
+// and the output it was meant for stays live.
+constexpr uint32_t kInhibitSwitchFirmwareOrdinal =
+    (0u << 16) | (5u << 8) | 10u;
 
 std::string FormatYamlLocation(const YAML::Mark& mark) {
   if (mark.is_null()) {
@@ -344,6 +348,40 @@ void ValidateStopSwitches(const YAML::Node& item, const std::string& itemPath) {
           FormatYamlLocation(node[i].Mark()));
     }
   }
+}
+
+// A second switch that inhibits an output's fast-flip, besides the tilt
+// switch: the pop bumpers switched off for a mode while the flippers and
+// slings keep working. Only a switch number, and only on an output its own
+// switch fires; that it is a switch the boards can see is checked with the
+// switches (ValidateInhibitSwitches).
+void ValidateInhibitSwitch(const YAML::Node& item, const std::string& itemPath) {
+  ValidateOptionalField<uint8_t>(item, itemPath, "inhibitSwitch");
+  if (!item["inhibitSwitch"]) {
+    return;
+  }
+  const uint32_t inhibit = item["inhibitSwitch"].as<uint32_t>();
+  if (inhibit == 0) {
+    return;
+  }
+  const uint32_t fastSwitch = item["fastFlipSwitch"].as<uint32_t>();
+  if (fastSwitch == 0) {
+    throw std::runtime_error(
+        "invalid YAML configuration: '" + itemPath +
+        ".inhibitSwitch' needs a fastFlipSwitch to inhibit at " +
+        FormatYamlLocation(item["inhibitSwitch"].Mark()));
+  }
+  if (inhibit == fastSwitch) {
+    throw std::runtime_error(
+        "invalid YAML configuration: '" + itemPath +
+        ".inhibitSwitch' is the output's own fastFlipSwitch at " +
+        FormatYamlLocation(item["inhibitSwitch"].Mark()));
+  }
+}
+
+uint8_t ReadInhibitSwitch(const YAML::Node& item) {
+  const YAML::Node& node = item["inhibitSwitch"];
+  return node ? node.as<uint8_t>() : 0;
 }
 
 std::vector<uint32_t> ReadStopSwitches(const YAML::Node& item) {
@@ -931,6 +969,9 @@ void ValidatePpucConfiguration(const YAML::Node& config) {
                           // of a motor's travel. The opposite polarity to
                           // fastFlipSwitch, which runs an output while closed.
                           ValidateStopSwitches(item, itemPath);
+                          // A host-owned switch that inhibits this output's
+                          // fast-flip, as the tilt switch inhibits every one.
+                          ValidateInhibitSwitch(item, itemPath);
                           ValidateOptionalItems(
                               item, "effects", itemPath,
                               [](const YAML::Node& effect,
@@ -1132,6 +1173,7 @@ bool IsBoardFlipperOutput(const YAML::Node& item,
                           const std::set<uint32_t>& buttons);
 void ValidateBoardFlippers(const YAML::Node& config);
 void WarnAboutKicksWithoutLength(const YAML::Node& config);
+void ValidateInhibitSwitches(const YAML::Node& config);
 }  // namespace
 
 void PPUC::LoadConfiguration(const char* configFile) {
@@ -1142,6 +1184,7 @@ void PPUC::LoadConfiguration(const char* configFile) {
     WarnAboutUnprotectedSolenoids(m_ppucConfig);
     ValidateBoardFlippers(m_ppucConfig);
     WarnAboutKicksWithoutLength(m_ppucConfig);
+    ValidateInhibitSwitches(m_ppucConfig);
     m_switchGroups = ParseSwitchGroups(m_ppucConfig);
     m_coilGiMappings = ParseCoilGiMappings(m_ppucConfig);
   } catch (const YAML::Exception& e) {
@@ -1219,6 +1262,21 @@ void PPUC::LoadConfiguration(const char* configFile) {
       }
     }
   }
+
+  m_inhibitSwitches.clear();
+  if (HasSequenceItems(m_ppucConfig["pwmOutput"])) {
+    for (const YAML::Node& item : m_ppucConfig["pwmOutput"]) {
+      const uint8_t inhibit = ReadInhibitSwitch(item);
+      if (inhibit != 0) {
+        m_inhibitSwitches[item["number"].as<uint16_t>()] = inhibit;
+      }
+    }
+  }
+}
+
+uint8_t PPUC::GetInhibitSwitch(uint16_t coil) const {
+  const auto it = m_inhibitSwitches.find(coil);
+  return it == m_inhibitSwitches.end() ? 0 : it->second;
 }
 
 void PPUC::SetDebug(bool debug) {
@@ -1447,6 +1505,62 @@ void ValidateBoardFlippers(const YAML::Node& config) {
         "invalid YAML configuration: boardFlippers is set, but no pwmOutput "
         "is a flipper winding: a coil with a fastFlipSwitch and an EOS, a "
         "hold power, holdWinding or no maxPulseTime");
+  }
+}
+
+// An inhibit switch reaches a board only as a bit in the switch bitmap, and a
+// switch gets a bit only when it is declared: an undeclared one would never
+// close, and the output it was meant to inhibit would stay live without a
+// word. It is meant to be a switch the host owns, on a board declared
+// `virtual: true`; a wired one works too, but then it is not the host that
+// decides, which is worth a line in the log.
+void ValidateInhibitSwitches(const YAML::Node& config) {
+  if (!HasSequenceItems(config["pwmOutput"])) {
+    return;
+  }
+  std::unordered_map<uint32_t, uint8_t> switchBoard;
+  if (HasSequenceItems(config["switches"])) {
+    for (const YAML::Node& item : config["switches"]) {
+      switchBoard[item["number"].as<uint32_t>()] = item["board"].as<uint8_t>();
+    }
+  }
+  const YAML::Node switchMatrix = config["switchMatrix"];
+  if (switchMatrix && HasSequenceItems(switchMatrix["switches"])) {
+    const uint8_t board = switchMatrix["board"].as<uint8_t>();
+    for (const YAML::Node& item : switchMatrix["switches"]) {
+      switchBoard[item["number"].as<uint32_t>()] = board;
+    }
+  }
+  std::set<uint8_t> virtualBoards;
+  if (HasSequenceItems(config["boards"])) {
+    for (const YAML::Node& board : config["boards"]) {
+      if (board["virtual"] && board["virtual"].as<bool>()) {
+        virtualBoards.insert(board["number"].as<uint8_t>());
+      }
+    }
+  }
+
+  std::set<uint32_t> warned;
+  size_t index = 0;
+  for (const YAML::Node& item : config["pwmOutput"]) {
+    const std::string path = "pwmOutput[" + std::to_string(index++) + "]";
+    const uint32_t inhibit = ReadInhibitSwitch(item);
+    if (inhibit == 0) {
+      continue;
+    }
+    const auto it = switchBoard.find(inhibit);
+    if (it == switchBoard.end()) {
+      ThrowHardwareError(item, path,
+                         "inhibitSwitch " + std::to_string(inhibit) +
+                             " is not a configured switch; the boards would "
+                             "never see it close");
+    }
+    if (virtualBoards.count(it->second) == 0 && warned.insert(inhibit).second) {
+      printf(
+          "PPUC: WARNING: inhibitSwitch %u is on board %u, which is not "
+          "virtual: the host does not own it.\n",
+          (unsigned)inhibit, (unsigned)it->second);
+    }
   }
 }
 
@@ -2180,6 +2294,17 @@ bool PPUC::Connect() {
             n_pwmOutput["board"].as<uint8_t>(), (uint8_t)CONFIG_TOPIC_PWM,
             index++, (uint8_t)CONFIG_TOPIC_IGNORE_GAME_ON,
             ignoreGameOn ? 1u : 0u));
+
+        // Only when set: a board resets it with the port, and a game without
+        // one sends exactly what it did before.
+        const uint8_t inhibitSwitch = m_disableFastFlipForTests
+                                          ? 0
+                                          : ReadInhibitSwitch(n_pwmOutput);
+        if (inhibitSwitch != 0) {
+          m_pRS485Comm->SendConfigEvent(new ConfigEvent(
+              n_pwmOutput["board"].as<uint8_t>(), (uint8_t)CONFIG_TOPIC_PWM,
+              index++, (uint8_t)CONFIG_TOPIC_INHIBIT_SWITCH, inhibitSwitch));
+        }
 
         // A bench test runs without fast flip, so without board flippers too.
         const bool boardFlipper =
@@ -3027,11 +3152,27 @@ std::vector<PPUCBoardVersion> PPUC::QueryBoardVersions(uint32_t waitForBoardsMs)
   // One such board is enough to keep them off the bus. A board that did not
   // answer cannot say, and does not count.
   bool giProgramsSupported = true;
+  std::set<uint8_t> inhibitBoards;
+  if (HasSequenceItems(m_ppucConfig["pwmOutput"])) {
+    for (const YAML::Node& item : m_ppucConfig["pwmOutput"]) {
+      if (ReadInhibitSwitch(item) != 0) {
+        inhibitBoards.insert(item["board"].as<uint8_t>());
+      }
+    }
+  }
   for (uint8_t board : boards) {
     versions.push_back(answers[board]);
     const PPUCBoardVersion& v = answers[board];
     if (v.responded && v.FirmwareOrdinal() < kGiProgramFirmwareOrdinal) {
       giProgramsSupported = false;
+    }
+    // Not refused: the output just keeps working, as it did before.
+    if (v.responded && inhibitBoards.count(board) != 0 &&
+        v.FirmwareOrdinal() < kInhibitSwitchFirmwareOrdinal) {
+      printf(
+          "PPUC: WARNING: board %u needs io-boards firmware 0.5.10 for its "
+          "outputs' inhibitSwitch; they stay live until it is updated\n",
+          (unsigned)board);
     }
   }
   m_pRS485Comm->SetGiProgramsSupported(giProgramsSupported);

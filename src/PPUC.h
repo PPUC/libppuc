@@ -121,6 +121,12 @@ class PPUCAPI PPUC {
     return m_boardFlipperCoils;
   }
   bool IsBoardFlipperCoil(uint16_t number) const;
+  // The switch that inhibits a coil's fast-flip besides the tilt switch
+  // (`inhibitSwitch` on a pwmOutput), 0 for none. A host-owned switch on a
+  // virtual board, asserted with SetSwitchState: the pop bumpers switched off
+  // for a mode while the flippers and slings keep working. Needs io-boards
+  // firmware 0.5.10 on the coil's board.
+  uint8_t GetInhibitSwitch(uint16_t coil) const;
   void SetFlippersEnabled(bool enabled);
   void SetGIState(int string, int brightness);
 
@@ -221,6 +227,7 @@ class PPUCAPI PPUC {
   std::vector<PPUCSwitch> m_switches;
   std::vector<PPUCCoilGiMapping> m_coilGiMappings;
   std::vector<uint16_t> m_boardFlipperCoils;
+  std::unordered_map<uint16_t, uint8_t> m_inhibitSwitches;
   std::set<uint32_t> m_configuredGiColors[5];
   bool m_giProgramsRefusedLogged = false;
   std::unordered_map<std::string, std::vector<uint16_t>> m_switchGroups;

@@ -223,6 +223,7 @@ if(BUILD_TESTS)
       tests/test_reset_cause.cpp
       tests/test_protocol_conformance.cpp
       tests/test_gi_programs.cpp
+      tests/test_inhibit_switch.cpp
       third-party/include/io-boards/ProtocolConformance.cpp
    )
 
