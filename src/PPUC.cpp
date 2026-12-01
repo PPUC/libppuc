@@ -29,6 +29,9 @@ constexpr uint32_t kGiProgramFirmwareOrdinal = (0u << 16) | (5u << 8) | 9u;
 // The first that knows EVENT_SOURCE_FAST_FLIP. An older board drops it, and
 // the output keeps firing from its switch.
 constexpr uint32_t kFastFlipFirmwareOrdinal = (0u << 16) | (5u << 8) | 10u;
+// The first that knows kAdminLampColor. An older board resyncs its parser on
+// it, like on a GI program.
+constexpr uint32_t kLampColorFirmwareOrdinal = (0u << 16) | (5u << 8) | 11u;
 
 std::string FormatYamlLocation(const YAML::Mark& mark) {
   if (mark.is_null()) {
@@ -1196,18 +1199,30 @@ void PPUC::LoadConfiguration(const char* configFile) {
   for (auto& colors : m_configuredGiColors) {
     colors.clear();
   }
+  m_configuredLampColors.clear();
   if (HasSequenceItems(m_ppucConfig["ledStripes"])) {
     for (const YAML::Node& stripe : m_ppucConfig["ledStripes"]) {
-      if (!HasSequenceItems(stripe["gi"])) {
-        continue;
+      if (HasSequenceItems(stripe["gi"])) {
+        for (const YAML::Node& led : stripe["gi"]) {
+          const uint32_t number = led["number"].as<uint32_t>();
+          if (number >= 1 && number <= ppuc::v2::kGiStrings) {
+            m_configuredGiColors[number - 1].insert(
+                ParseRequiredHexColorField(
+                    led, "color", ConfigItemContext(led, "ledStripes.gi")) &
+                0xFFFFFF);
+          }
+        }
       }
-      for (const YAML::Node& led : stripe["gi"]) {
-        const uint32_t number = led["number"].as<uint32_t>();
-        if (number >= 1 && number <= ppuc::v2::kGiStrings) {
-          m_configuredGiColors[number - 1].insert(
-              ParseRequiredHexColorField(
-                  led, "color", ConfigItemContext(led, "ledStripes.gi")) &
-              0xFFFFFF);
+      // The lamps an RGB insert's color can be set for (SetLampColor).
+      if (HasSequenceItems(stripe["lamps"])) {
+        for (const YAML::Node& led : stripe["lamps"]) {
+          const uint32_t number = led["number"].as<uint32_t>();
+          if (number >= 1 && number <= 0xFF) {
+            m_configuredLampColors[static_cast<uint16_t>(number)].insert(
+                ParseRequiredHexColorField(
+                    led, "color", ConfigItemContext(led, "ledStripes.lamps")) &
+                0xFFFFFF);
+          }
         }
       }
     }
@@ -2895,6 +2910,59 @@ bool PPUC::SetGiColorProgram(int string, const std::vector<uint32_t>& colors,
   return true;
 }
 
+const std::set<uint32_t>& PPUC::GetConfiguredLampColors(int lamp) const {
+  static const std::set<uint32_t> kNone;
+  if (lamp < 1 || lamp > 0xFF) {
+    return kNone;
+  }
+  auto it = m_configuredLampColors.find(static_cast<uint16_t>(lamp));
+  return it == m_configuredLampColors.end() ? kNone : it->second;
+}
+
+bool PPUC::SetLampColor(int lamp, uint32_t rgb) {
+  const std::set<uint32_t>& configured = GetConfiguredLampColors(lamp);
+  if (configured.empty()) {
+    return false;
+  }
+  if (!m_pRS485Comm->LampColorsSupported()) {
+    if (!m_lampColorsRefusedLogged) {
+      m_lampColorsRefusedLogged = true;
+      printf(
+          "PPUC: lamp colors need io-boards firmware 0.5.11 on every board; "
+          "the lamps keep their configured colors\n");
+    }
+    return false;
+  }
+  ppuc::v2::LampColor color;
+  color.lamp = static_cast<uint16_t>(lamp);
+  rgb &= 0xFFFFFF;
+  // What every LED of the lamp shows anyway is no color of its own.
+  color.configured = configured.size() == 1 && configured.count(rgb) > 0;
+  color.rgb = color.configured ? 0 : rgb;
+  m_pRS485Comm->SetLampColor(color);
+  return true;
+}
+
+bool PPUC::ResetLampColor(int lamp) {
+  if (GetConfiguredLampColors(lamp).empty()) {
+    return false;
+  }
+  ppuc::v2::LampColor color;
+  color.lamp = static_cast<uint16_t>(lamp);
+  m_pRS485Comm->SetLampColor(color);
+  return true;
+}
+
+bool PPUC::GetLampColor(int lamp, uint32_t& rgb) const {
+  if (GetConfiguredLampColors(lamp).empty()) {
+    return false;
+  }
+  const ppuc::v2::LampColor color =
+      m_pRS485Comm->GetLampColor(static_cast<uint16_t>(lamp));
+  rgb = color.rgb;
+  return !color.configured;
+}
+
 void PPUC::SetSwitchState(int number, int state) {
   m_pRS485Comm->SetVirtualSwitchState(static_cast<uint16_t>(number),
                                       state == 0 ? 0 : 1);
@@ -3062,17 +3130,23 @@ std::vector<PPUCBoardVersion> PPUC::QueryBoardVersions(uint32_t waitForBoardsMs)
   // One such board is enough to keep them off the bus. A board that did not
   // answer cannot say, and does not count.
   bool giProgramsSupported = true;
+  // The same for a lamp color, since 0.5.11.
+  bool lampColorsSupported = true;
   for (uint8_t board : boards) {
     versions.push_back(answers[board]);
     const PPUCBoardVersion& v = answers[board];
     if (v.responded && v.FirmwareOrdinal() < kGiProgramFirmwareOrdinal) {
       giProgramsSupported = false;
     }
+    if (v.responded && v.FirmwareOrdinal() < kLampColorFirmwareOrdinal) {
+      lampColorsSupported = false;
+    }
     if (v.responded) {
       m_boardFirmware[board] = v.FirmwareOrdinal();
     }
   }
   m_pRS485Comm->SetGiProgramsSupported(giProgramsSupported);
+  m_pRS485Comm->SetLampColorsSupported(lampColorsSupported);
   return versions;
 }
 

@@ -275,6 +275,18 @@ string and what is due; the run loop broadcasts each change once as io-boards
 sent unless every board that answered `QueryBoardVersions()` runs firmware
 0.5.9 or later. Covered by `tests/test_gi_programs.cpp`.
 
+A lamp's **color** (an RGB insert) is runtime too: `SetLampColor(lamp, rgb)`
+and `ResetLampColor(lamp)`, for a lamp with an LED under `ledStripes[].lamps`
+(false otherwise; `GetConfiguredLampColors` lists them, and the one color all
+of a lamp's LEDs are configured with means "configured"). `LampColorTable`
+keeps the lamps given a color since the boards were restarted; the run loop
+broadcasts a change as io-boards `kAdminLampColor` (15 bytes), **one lamp per
+pass** so a burst never holds an output frame back by more than one frame,
+and every lamp again after a session resync. The lamp's state stays in the
+output frame. Nothing is sent unless every board that answered
+`QueryBoardVersions()` runs firmware 0.5.11 or later. Covered by
+`tests/test_lamp_colors.cpp`.
+
 ### Switch polling and token ring
 
 `ReceiveSwitchStateChain()` expects a `SwitchStateFrame` or

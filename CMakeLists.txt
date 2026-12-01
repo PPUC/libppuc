@@ -114,6 +114,7 @@ set(PPUC_SOURCES
    src/PPUC_structs.h
    src/FastFlips.h
    src/GiPrograms.h
+   src/LampColors.h
 )
 
 set(PPUC_INCLUDE_DIRS
@@ -224,6 +225,7 @@ if(BUILD_TESTS)
       tests/test_reset_cause.cpp
       tests/test_protocol_conformance.cpp
       tests/test_gi_programs.cpp
+      tests/test_lamp_colors.cpp
       tests/test_fast_flips.cpp
       third-party/include/io-boards/ProtocolConformance.cpp
    )

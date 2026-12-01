@@ -22,6 +22,7 @@
 #include "BusRecovery.h"
 #include "FastFlips.h"
 #include "GiPrograms.h"
+#include "LampColors.h"
 #include "io-boards/Event.h"
 #include "libserialport.h"
 
@@ -164,6 +165,17 @@ class RS485Comm {
     m_giProgramsSupported = supported;
   }
   bool GiProgramsSupported() const { return m_giProgramsSupported.load(); }
+  // The color of a lamp's LEDs, see LampColorTable and io-boards
+  // kAdminLampColor. Sent by the run loop once per change, one lamp per pass,
+  // and again after a session resync. False when it changes nothing.
+  bool SetLampColor(const ppuc::v2::LampColor& color);
+  ppuc::v2::LampColor GetLampColor(uint16_t lamp);
+  // Cleared when a board runs firmware that does not know the lamp color
+  // command (before 0.5.11): it would resync its parser on every one.
+  void SetLampColorsSupported(bool supported) {
+    m_lampColorsSupported = supported;
+  }
+  bool LampColorsSupported() const { return m_lampColorsSupported.load(); }
   bool SendConfigEvent(ConfigEvent* configEvent);
   void SetRuntimeConfig(const ppuc::v2::RuntimeConfig& config);
   bool SendSetupFrame();
@@ -559,6 +571,11 @@ class RS485Comm {
   std::atomic<bool> m_giProgramsDue{false};
   std::atomic<bool> m_giProgramsSupported{true};
   void SendDueGiPrograms();
+  std::mutex m_lampColorMutex;
+  ppuc::LampColorTable m_lampColors;
+  std::atomic<bool> m_lampColorsDue{false};
+  std::atomic<bool> m_lampColorsSupported{true};
+  void SendDueLampColor();
   std::mutex m_fastFlipMutex;
   ppuc::FastFlipTable m_fastFlips;
   void SendDueFastFlips();

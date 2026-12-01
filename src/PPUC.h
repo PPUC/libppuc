@@ -23,6 +23,7 @@
 #include "yaml-cpp/yaml.h"
 
 #include <functional>
+#include <map>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -161,6 +162,24 @@ class PPUCAPI PPUC {
   static int GiEffectFromName(const std::string& name);
   // The colors the GI LEDs of a string are configured with, 0xRRGGBB.
   const std::set<uint32_t>& GetConfiguredGiColors(int string) const;
+  // The color of a lamp's LEDs (an RGB insert) for a custom game, 0xRRGGBB,
+  // in place of the color they are configured with; independent of the lamp's
+  // state, which SetLampState() keeps setting. Sent once per change (one
+  // 15-byte frame), and again after a session resync. The color a lamp's LEDs
+  // are all configured with is the same as ResetLampColor(). Needs io-boards
+  // firmware 0.5.11 on every board.
+  //
+  // False when the lamp has no LED in ledStripes, or the boards' firmware does
+  // not know the command (logged once); the lamp keeps its color then.
+  bool SetLampColor(int lamp, uint32_t rgb);
+  // The lamp's LEDs back to their configured color.
+  bool ResetLampColor(int lamp);
+  // True with the color the lamp's LEDs were given, false while they show
+  // their configured color (or the lamp has no LED).
+  bool GetLampColor(int lamp, uint32_t& rgb) const;
+  // The colors a lamp's LEDs are configured with, 0xRRGGBB; empty for a lamp
+  // without an LED.
+  const std::set<uint32_t>& GetConfiguredLampColors(int lamp) const;
   void SetSwitchState(int number, int state);
   void TriggerEvent(uint8_t source, int number, int value);
   bool IsSwitchVirtualized(int number);
@@ -239,6 +258,8 @@ class PPUCAPI PPUC {
   std::set<uint8_t> m_fastFlipRefusedLogged;
   std::set<uint32_t> m_configuredGiColors[5];
   bool m_giProgramsRefusedLogged = false;
+  std::map<uint16_t, std::set<uint32_t>> m_configuredLampColors;
+  bool m_lampColorsRefusedLogged = false;
   std::unordered_map<std::string, std::vector<uint16_t>> m_switchGroups;
 
   bool m_debug = false;

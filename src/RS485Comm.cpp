@@ -467,6 +467,10 @@ void RS485Comm::Run() {
         SendDueGiPrograms();
       }
 
+      if (m_lampColorsDue.load()) {
+        SendDueLampColor();
+      }
+
       SendDueFastFlips();
 
       const auto now = std::chrono::steady_clock::now();
@@ -953,6 +957,12 @@ bool RS485Comm::Connect(const char* pDevice) {
     std::lock_guard<std::mutex> lock(m_giProgramMutex);
     m_giPrograms.Reset();
     m_giProgramsDue = false;
+  }
+  {
+    // And every lamp to its configured color.
+    std::lock_guard<std::mutex> lock(m_lampColorMutex);
+    m_lampColors.Reset();
+    m_lampColorsDue = false;
   }
 
   return true;
@@ -1827,6 +1837,12 @@ bool RS485Comm::ResyncSession() {
     std::lock_guard<std::mutex> lock(m_giProgramMutex);
     m_giPrograms.MarkSentDue();
     m_giProgramsDue = m_giPrograms.AnyDue();
+  }
+  // And a lamp color.
+  {
+    std::lock_guard<std::mutex> lock(m_lampColorMutex);
+    m_lampColors.MarkSentDue();
+    m_lampColorsDue = m_lampColors.AnyDue();
   }
   return true;
 }
@@ -2824,6 +2840,59 @@ void RS485Comm::SendDueGiPrograms() {
       m_giPrograms.MarkSentDue();
       return;
     }
+  }
+}
+
+bool RS485Comm::SetLampColor(const ppuc::v2::LampColor& color) {
+  std::lock_guard<std::mutex> lock(m_lampColorMutex);
+  if (!m_lampColors.Set(color)) {
+    return false;
+  }
+  m_lampColorsDue = true;
+  return true;
+}
+
+ppuc::v2::LampColor RS485Comm::GetLampColor(uint16_t lamp) {
+  std::lock_guard<std::mutex> lock(m_lampColorMutex);
+  return m_lampColors.Get(lamp);
+}
+
+// Broadcast like a GI program: the host does not need to know which board
+// carries a lamp's LEDs. One lamp per pass of the run loop, so a show that
+// colors many inserts at once holds the next output frame back by one 15-byte
+// frame at most (0.6 ms at 250000 baud), never by all of them: the switch
+// poll that follows it carries the optos in front of a diverter.
+void RS485Comm::SendDueLampColor() {
+  if (!m_lampColorsSupported.load() || m_pSerialPort == NULL) {
+    return;
+  }
+  ppuc::v2::LampColor color;
+  {
+    std::lock_guard<std::mutex> lock(m_lampColorMutex);
+    if (!m_lampColors.TakeDue(color)) {
+      m_lampColorsDue = false;
+      return;
+    }
+    m_lampColorsDue = m_lampColors.AnyDue();
+  }
+  uint8_t frame[ppuc::v2::kLampColorFrameBytes];
+  ppuc::v2::BuildLampColorFrame(frame, ppuc::v2::kNoBoard, m_sequence++,
+                                m_epoch, color);
+  if (m_debug) {
+    if (color.configured) {
+      DebugPrintf("lamp color lamp=%u configured",
+                  static_cast<unsigned>(color.lamp));
+    } else {
+      DebugPrintf("lamp color lamp=%u rgb=%06X",
+                  static_cast<unsigned>(color.lamp),
+                  static_cast<unsigned>(color.rgb));
+    }
+  }
+  if (!WriteBytes("lamp color frame", frame, sizeof(frame))) {
+    // Not lost: it goes out with the next pass.
+    std::lock_guard<std::mutex> lock(m_lampColorMutex);
+    m_lampColors.MarkSentDue();
+    m_lampColorsDue = true;
   }
 }
 
