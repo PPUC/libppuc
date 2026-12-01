@@ -20,6 +20,7 @@
 #include "io-boards/PPUCProtocolV2.h"
 #include "PPUC_structs.h"
 #include "BusRecovery.h"
+#include "FastFlips.h"
 #include "GiPrograms.h"
 #include "io-boards/Event.h"
 #include "libserialport.h"
@@ -149,6 +150,10 @@ class RS485Comm {
   // at once, again after every session resync and about once a second, so a
   // board that lost it - a restart, a lost frame - has it back quickly.
   void SetFlippersEnabled(bool enabled);
+  // One output's board-local fast-flip off or on again, see FastFlipTable and
+  // io-boards EVENT_SOURCE_FAST_FLIP. False when it is already so.
+  bool SetFastFlipEnabled(uint16_t coil, bool enabled);
+  bool IsFastFlipEnabled(uint16_t coil);
   // A GI string's color program, see GiProgramTable and io-boards
   // kAdminGiProgram. Sent by the run loop once per change, and again after a
   // session resync. False when it changes nothing.
@@ -554,5 +559,8 @@ class RS485Comm {
   std::atomic<bool> m_giProgramsDue{false};
   std::atomic<bool> m_giProgramsSupported{true};
   void SendDueGiPrograms();
+  std::mutex m_fastFlipMutex;
+  ppuc::FastFlipTable m_fastFlips;
+  void SendDueFastFlips();
   bool m_boardPresenceFinalized = false;
 };

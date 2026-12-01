@@ -467,6 +467,8 @@ void RS485Comm::Run() {
         SendDueGiPrograms();
       }
 
+      SendDueFastFlips();
+
       const auto now = std::chrono::steady_clock::now();
       uint8_t nextBoard = ppuc::v2::kNoBoard;
       if (m_switchBoardCounter > 0 && now >= m_nextSwitchPollAt) {
@@ -1815,6 +1817,11 @@ bool RS485Comm::ResyncSession() {
   // A trigger from the old epoch was dropped by the boards; the flipper
   // enable goes out again in the new one.
   m_flipperEnableDue = true;
+  // And a fast-flip switched off.
+  {
+    std::lock_guard<std::mutex> lock(m_fastFlipMutex);
+    m_fastFlips.MarkResendDue();
+  }
   // So was a GI program. A board that has it already keeps it running.
   {
     std::lock_guard<std::mutex> lock(m_giProgramMutex);
@@ -2750,6 +2757,28 @@ bool RS485Comm::ReceiveSwitchStateFrame(uint8_t expectedBoard,
 void RS485Comm::SetFlippersEnabled(bool enabled) {
   m_flippersEnabled = enabled ? 1 : 0;
   m_flipperEnableDue = true;
+}
+
+bool RS485Comm::SetFastFlipEnabled(uint16_t coil, bool enabled) {
+  std::lock_guard<std::mutex> lock(m_fastFlipMutex);
+  return m_fastFlips.Set(coil, enabled);
+}
+
+bool RS485Comm::IsFastFlipEnabled(uint16_t coil) {
+  std::lock_guard<std::mutex> lock(m_fastFlipMutex);
+  return m_fastFlips.IsEnabled(coil);
+}
+
+void RS485Comm::SendDueFastFlips() {
+  std::vector<std::pair<uint16_t, bool>> due;
+  {
+    std::lock_guard<std::mutex> lock(m_fastFlipMutex);
+    due = m_fastFlips.TakeDue(std::chrono::steady_clock::now());
+  }
+  for (const auto& [coil, enabled] : due) {
+    Event fastFlip(EVENT_SOURCE_FAST_FLIP, coil, enabled ? 1 : 0);
+    SendEvent(&fastFlip);
+  }
 }
 
 bool RS485Comm::SetGiProgram(const ppuc::v2::GiProgram& program) {

@@ -112,6 +112,7 @@ set(PPUC_SOURCES
    src/PPUC.h
    src/PPUC.cpp
    src/PPUC_structs.h
+   src/FastFlips.h
    src/GiPrograms.h
 )
 
@@ -223,7 +224,7 @@ if(BUILD_TESTS)
       tests/test_reset_cause.cpp
       tests/test_protocol_conformance.cpp
       tests/test_gi_programs.cpp
-      tests/test_inhibit_switch.cpp
+      tests/test_fast_flips.cpp
       third-party/include/io-boards/ProtocolConformance.cpp
    )
 

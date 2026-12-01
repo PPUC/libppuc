@@ -121,12 +121,17 @@ class PPUCAPI PPUC {
     return m_boardFlipperCoils;
   }
   bool IsBoardFlipperCoil(uint16_t number) const;
-  // The switch that inhibits a coil's fast-flip besides the tilt switch
-  // (`inhibitSwitch` on a pwmOutput), 0 for none. A host-owned switch on a
-  // virtual board, asserted with SetSwitchState: the pop bumpers switched off
-  // for a mode while the flippers and slings keep working. Needs io-boards
-  // firmware 0.5.10 on the coil's board.
-  uint8_t GetInhibitSwitch(uint16_t coil) const;
+  // Switches a coil's board-local fast-flip off (enabled false) or on again,
+  // for modes: pop bumpers dead for a while, flippers swapped between the
+  // buttons or delayed (the host then drives them), the buttons only inputs.
+  // With it off the coil's switch does not fire it and the board takes the
+  // host's commands for it - a board flipper's too. Sent at once, again after
+  // every session resync and about once a second while it is off; every
+  // coil's is on after the boards restart. Tilt applies regardless. False for
+  // a coil with no fastFlipSwitch. Needs io-boards firmware 0.5.10 on the
+  // coil's board; an older one ignores it, which is logged.
+  bool SetFastFlipEnabled(int coil, bool enabled);
+  bool IsFastFlipEnabled(int coil) const;
   void SetFlippersEnabled(bool enabled);
   void SetGIState(int string, int brightness);
 
@@ -227,7 +232,11 @@ class PPUCAPI PPUC {
   std::vector<PPUCSwitch> m_switches;
   std::vector<PPUCCoilGiMapping> m_coilGiMappings;
   std::vector<uint16_t> m_boardFlipperCoils;
-  std::unordered_map<uint16_t, uint8_t> m_inhibitSwitches;
+  // Coils with a fastFlipSwitch, and their board.
+  std::unordered_map<uint16_t, uint8_t> m_fastFlipCoilBoards;
+  // What each board answered QueryBoardVersions(), as FirmwareOrdinal().
+  std::unordered_map<uint8_t, uint32_t> m_boardFirmware;
+  std::set<uint8_t> m_fastFlipRefusedLogged;
   std::set<uint32_t> m_configuredGiColors[5];
   bool m_giProgramsRefusedLogged = false;
   std::unordered_map<std::string, std::vector<uint16_t>> m_switchGroups;
