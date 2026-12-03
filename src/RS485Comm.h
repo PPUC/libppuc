@@ -21,6 +21,7 @@
 #include "PPUC_structs.h"
 #include "BusRecovery.h"
 #include "FastFlips.h"
+#include "VirtualSwitches.h"
 #include "GiPrograms.h"
 #include "LampColors.h"
 #include "io-boards/Event.h"
@@ -336,8 +337,12 @@ class RS485Comm {
                                bool* outHadState, bool tokenFromPollFrame);
   void DrainInputUntilQuiet();
   bool BoardStartsAnswering();
+  // `forceState`: the whole state even when nothing changed; `replyDelay`:
+  // wait the reply delay first, as a reply in the chain does.
   bool SendVirtualSwitchReply(uint8_t board, uint8_t nextBoard,
-                              bool* outHadState);
+                              bool* outHadState, bool forceState = false,
+                              bool replyDelay = true);
+  bool IsInSwitchChain(uint8_t board) const;
   uint8_t GetLogicalNextSwitchBoard(uint8_t board) const;
   void ReceiveSwitchStateChain(uint8_t firstBoard);
   // Reports an output number the configuration does not map, once per number.
@@ -579,5 +584,9 @@ class RS485Comm {
   std::mutex m_fastFlipMutex;
   ppuc::FastFlipTable m_fastFlips;
   void SendDueFastFlips();
+  // Virtual boards outside the switch chain (see OffChainVirtualSwitches).
+  std::mutex m_offChainVirtualMutex;
+  ppuc::OffChainVirtualSwitches m_offChainVirtual;
+  void SendDueOffChainVirtualSwitches();
   bool m_boardPresenceFinalized = false;
 };

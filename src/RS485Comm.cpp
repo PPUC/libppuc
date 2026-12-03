@@ -473,6 +473,8 @@ void RS485Comm::Run() {
 
       SendDueFastFlips();
 
+      SendDueOffChainVirtualSwitches();
+
       const auto now = std::chrono::steady_clock::now();
       uint8_t nextBoard = ppuc::v2::kNoBoard;
       if (m_switchBoardCounter > 0 && now >= m_nextSwitchPollAt) {
@@ -1058,6 +1060,17 @@ void RS485Comm::FinalizeConfiguredBoardPresence() {
     }
   }
 
+  {
+    std::vector<uint8_t> withSwitches;
+    for (const auto& [board, state] : m_virtualSwitchBoards) {
+      if (!state.switchNumbers.empty()) {
+        withSwitches.push_back(board);
+      }
+    }
+    std::lock_guard<std::mutex> lock(m_offChainVirtualMutex);
+    m_offChainVirtual.Track(withSwitches);
+  }
+
   m_boardPresenceFinalized = true;
 }
 
@@ -1164,6 +1177,10 @@ bool RS485Comm::SetVirtualSwitchState(uint16_t number, uint8_t state) {
 
     boardState.switchStates[i] = normalizedState;
     boardState.dirty = true;
+    {
+      std::lock_guard<std::mutex> lock(m_offChainVirtualMutex);
+      m_offChainVirtual.Changed(owner->second);
+    }
     NoteSwitchActivity(number);
     {
       std::lock_guard<std::mutex> lock(m_stateMutex);
@@ -1726,7 +1743,8 @@ uint8_t RS485Comm::GetLogicalNextSwitchBoard(uint8_t board) const {
 }
 
 bool RS485Comm::SendVirtualSwitchReply(uint8_t board, uint8_t nextBoard,
-                                       bool* outHadState) {
+                                       bool* outHadState, bool forceState,
+                                       bool replyDelay) {
   auto boardIt = m_virtualSwitchBoards.find(board);
   if (boardIt == m_virtualSwitchBoards.end() || m_pSerialPort == NULL ||
       !ppuc::v2::IsValidRuntimeConfig(m_runtimeConfig)) {
@@ -1734,7 +1752,7 @@ bool RS485Comm::SendVirtualSwitchReply(uint8_t board, uint8_t nextBoard,
   }
 
   auto& boardState = boardIt->second;
-  const bool sendState = boardState.dirty;
+  const bool sendState = boardState.dirty || forceState;
   if (outHadState) {
     *outHadState = sendState;
   }
@@ -1768,7 +1786,7 @@ bool RS485Comm::SendVirtualSwitchReply(uint8_t board, uint8_t nextBoard,
                 sendState ? "state" : "no-change", board, nextBoard);
   }
 
-  if (m_switchReplyDelayUs > 0) {
+  if (replyDelay && m_switchReplyDelayUs > 0) {
     std::this_thread::sleep_for(
         std::chrono::microseconds(m_switchReplyDelayUs));
   }
@@ -1831,6 +1849,11 @@ bool RS485Comm::ResyncSession() {
   {
     std::lock_guard<std::mutex> lock(m_fastFlipMutex);
     m_fastFlips.MarkResendDue();
+  }
+  // And the switches of a virtual board outside the chain.
+  {
+    std::lock_guard<std::mutex> lock(m_offChainVirtualMutex);
+    m_offChainVirtual.MarkResendDue();
   }
   // So was a GI program. A board that has it already keeps it running.
   {
@@ -2783,6 +2806,33 @@ bool RS485Comm::SetFastFlipEnabled(uint16_t coil, bool enabled) {
 bool RS485Comm::IsFastFlipEnabled(uint16_t coil) {
   std::lock_guard<std::mutex> lock(m_fastFlipMutex);
   return m_fastFlips.IsEnabled(coil);
+}
+
+bool RS485Comm::IsInSwitchChain(uint8_t board) const {
+  for (uint8_t i = 0; i < m_switchBoardCounter; ++i) {
+    if (m_switchBoards[i] == board) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// A virtual board in the chain answers for itself when the token reaches it.
+// One outside it is sent here, between two polls: a SwitchState frame handing
+// the token to no board, which every board merges like another board's reply.
+void RS485Comm::SendDueOffChainVirtualSwitches() {
+  std::vector<uint8_t> due;
+  {
+    std::lock_guard<std::mutex> lock(m_offChainVirtualMutex);
+    due = m_offChainVirtual.TakeDue(std::chrono::steady_clock::now());
+  }
+  for (const uint8_t board : due) {
+    if (IsInSwitchChain(board)) {
+      continue;
+    }
+    SendVirtualSwitchReply(board, ppuc::v2::kNoBoard, nullptr,
+                           /*forceState*/ true, /*replyDelay*/ false);
+  }
 }
 
 void RS485Comm::SendDueFastFlips() {

@@ -376,6 +376,13 @@ after on hardware.
   missing boards. Real boards hand off to the next logical board even if that
   board is missing; the host then emits a normal `SwitchState` or
   `SwitchNoChange` frame on the bus on behalf of the virtual board.
+- A virtual board that is not polled (`pollEvents: false`, such as the
+  host-owned board carrying only the tilt inhibit switch) is never reached by
+  the token. Its state goes out between polls instead, as a `SwitchState`
+  frame handing the token to no board (`OffChainVirtualSwitches`,
+  `src/VirtualSwitches.h`): at once on a change and on the next two loop
+  passes, after a session resync, and about once a second. Every board merges
+  it like another board's reply; the switch round trip does not pay for it.
 - `SetSkippedBoardsCsv()` lets `../ppuc` force boards virtual immediately
   (`--skip-boards`) without waiting for presence detection.
 - This is the basis for bench setups where the cabinet board is absent, using
