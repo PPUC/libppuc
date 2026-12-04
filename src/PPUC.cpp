@@ -320,6 +320,42 @@ void ValidateRomSpeed(const YAML::Node& item, const std::string& itemPath) {
   }
 }
 
+// Defined below, next to ResolvePwmType which it depends on.
+bool HoldsWhileSwitchClosed(const YAML::Node& item);
+
+// How long the board keeps a solenoid or motor off after every activation
+// (io-boards CONFIG_TOPIC_COOL_DOWN_TIME, firmware 0.5.12). It protects a coil
+// the ROM or the rules fire again and again. Never on a flipper winding: a
+// player presses again at once, and the board would ignore the press.
+void ValidateCoolDown(const YAML::Node& item, const std::string& itemPath) {
+  ValidateOptionalField<uint32_t>(item, itemPath, "coolDownTime");
+  if (!item["coolDownTime"]) {
+    return;
+  }
+  const uint32_t coolDown = item["coolDownTime"].as<uint32_t>();
+  if (coolDown > 0xFFFF) {
+    throw std::runtime_error("invalid YAML configuration: '" + itemPath +
+                             ".coolDownTime' is more than 65535 ms at " +
+                             FormatYamlLocation(item["coolDownTime"].Mark()));
+  }
+  if (coolDown == 0) {
+    return;
+  }
+  const std::string type = item["type"].as<std::string>();
+  if (type != "solenoid" && type != "motor") {
+    throw std::runtime_error("invalid YAML configuration: '" + itemPath +
+                             ".coolDownTime' is only for a solenoid or a motor at " +
+                             FormatYamlLocation(item["coolDownTime"].Mark()));
+  }
+  if (HoldsWhileSwitchClosed(item)) {
+    throw std::runtime_error(
+        "invalid YAML configuration: '" + itemPath +
+        ".coolDownTime' is refused on a flipper winding, which a player fires "
+        "again at once, at " +
+        FormatYamlLocation(item["coolDownTime"].Mark()));
+  }
+}
+
 void ValidateStopSwitches(const YAML::Node& item, const std::string& itemPath) {
   const YAML::Node& node = item["stopSwitches"];
   if (!node) {
@@ -937,6 +973,7 @@ void ValidatePpucConfiguration(const YAML::Node& config) {
                           // of a motor's travel. The opposite polarity to
                           // fastFlipSwitch, which runs an output while closed.
                           ValidateStopSwitches(item, itemPath);
+                          ValidateCoolDown(item, itemPath);
                           ValidateOptionalItems(
                               item, "effects", itemPath,
                               [](const YAML::Node& effect,
@@ -2239,6 +2276,15 @@ bool PPUC::Connect() {
             n_pwmOutput["board"].as<uint8_t>(), (uint8_t)CONFIG_TOPIC_PWM,
             index++, (uint8_t)CONFIG_TOPIC_BOARD_FLIPPER,
             boardFlipper ? 1u : 0u));
+
+        // Always sent, 0 included: a re-sent configuration must clear an
+        // earlier value. Firmware before 0.5.12 ignores the key.
+        const uint32_t coolDown = n_pwmOutput["coolDownTime"]
+                                      ? n_pwmOutput["coolDownTime"].as<uint32_t>()
+                                      : 0u;
+        m_pRS485Comm->SendConfigEvent(new ConfigEvent(
+            n_pwmOutput["board"].as<uint8_t>(), (uint8_t)CONFIG_TOPIC_PWM,
+            index++, (uint8_t)CONFIG_TOPIC_COOL_DOWN_TIME, coolDown));
 
         std::string c_type = n_pwmOutput["type"].as<std::string>();
         uint32_t type = ResolvePwmType(c_type);

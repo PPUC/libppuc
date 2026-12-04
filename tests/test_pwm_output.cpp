@@ -444,3 +444,51 @@ TEST_CASE("a shaker is warned about like a solenoid") {
   CHECK(LoadAndCaptureStdout(yaml).find("no thermal protection") !=
         std::string::npos);
 }
+
+// coolDownTime: how long the board keeps a solenoid or motor off after every
+// activation (io-boards CONFIG_TOPIC_COOL_DOWN_TIME, firmware 0.5.12).
+
+TEST_CASE("coolDownTime is optional") {
+  CHECK(LoadAndCaptureError(WithPwm()).empty());
+}
+
+TEST_CASE("a solenoid and a motor take a cool-down") {
+  CHECK(LoadAndCaptureError(WithPwm() + "    coolDownTime: 1000\n").empty());
+  const auto motor = WithFieldValue(WithPwm(), "    type: solenoid",
+                                    "    type: motor");
+  CHECK(LoadAndCaptureError(motor + "    coolDownTime: 500\n").empty());
+}
+
+TEST_CASE("coolDownTime must be a number of milliseconds") {
+  const auto error =
+      LoadAndCaptureError(WithPwm() + "    coolDownTime: soon\n");
+  CHECK(error.find("coolDownTime") != std::string::npos);
+}
+
+TEST_CASE("coolDownTime above 65535 ms is refused rather than cut") {
+  const auto error =
+      LoadAndCaptureError(WithPwm() + "    coolDownTime: 70000\n");
+  CHECK(error.find("more than 65535 ms") != std::string::npos);
+}
+
+TEST_CASE("coolDownTime is refused on a lamp") {
+  const auto lamp = WithFieldValue(WithPwm(), "    type: solenoid",
+                                   "    type: lamp");
+  const auto error = LoadAndCaptureError(lamp + "    coolDownTime: 100\n");
+  CHECK(error.find("only for a solenoid or a motor") != std::string::npos);
+}
+
+TEST_CASE("coolDownTime is refused on a flipper winding") {
+  // A fast-flip coil with no maximum pulse time holds while its button is
+  // down: a flipper. The board would ignore the next press.
+  const auto flipper = WithFieldValue(UnprotectedCoil(), "    fastFlipSwitch: 0",
+                                      "    fastFlipSwitch: 112");
+  const auto error = LoadAndCaptureError(flipper + "    coolDownTime: 100\n");
+  CHECK(error.find("flipper winding") != std::string::npos);
+}
+
+TEST_CASE("a cool-down of 0 is no cool-down, also on a flipper") {
+  const auto flipper = WithFieldValue(UnprotectedCoil(), "    fastFlipSwitch: 0",
+                                      "    fastFlipSwitch: 112");
+  CHECK(LoadAndCaptureError(flipper + "    coolDownTime: 0\n").empty());
+}

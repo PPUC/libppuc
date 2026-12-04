@@ -108,6 +108,16 @@ Optional metadata parsed and exposed here:
   to this coil or motor, sent as `CONFIG_TOPIC_IGNORE_GAME_ON` before
   `CONFIG_TOPIC_TYPE`. For what a ROM drives with no game running, such as Dirty
   Harry's gun search at boot. The coin door still cuts it.
+- `coolDownTime: <ms>` on a solenoid or motor → the board keeps it off that
+  long after every activation, however it ended, sent as
+  `CONFIG_TOPIC_COOL_DOWN_TIME` before `CONFIG_TOPIC_TYPE` (always, 0 when
+  absent, so a re-sent configuration clears it). A ROM or rules request in
+  that time waits for its end; a fast-flip switch closing in it must reopen
+  first. For a coil the game fires again and again, such as Road Show's eyes.
+  Refused above 65535, on any other type, and on a flipper winding
+  (`HoldsWhileSwitchClosed()`), which a player fires again at once. Not counted
+  as thermal protection: it bounds how often, not how long. Needs io-boards
+  firmware 0.5.12; older firmware ignores the key.
 - `boardFlippers: true` at the root → the boards drive the flippers on their
   own. A flipper button is a `fastFlipSwitch` that holds at least one coil on
   while it is closed, by the board's own rule `FastSwitchOutputHolds()`. Every
