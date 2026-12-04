@@ -1560,12 +1560,27 @@ void WarnAboutKicksWithoutLength(const YAML::Node& config) {
       continue;
     }
     const uint32_t button = item["fastFlipSwitch"].as<uint32_t>();
-    if (button == 0 || buttons.count(button) != 0 ||
-        item["minPulseTime"].as<uint32_t>() > 0) {
+    if (button == 0 || buttons.count(button) != 0) {
       continue;
     }
     const std::string description =
         item["description"] ? item["description"].as<std::string>() : "";
+    // Its cool-down is how soon its switch may fire it again; a kick rattles
+    // the leaf shut, and one hit would be a burst without it. Without one the
+    // board falls back to 100 ms (io-boards 0.5.12), the value the config tool
+    // proposes - but a value nobody chose should not go unnoticed either.
+    if (!item["coolDownTime"] || item["coolDownTime"].as<uint32_t>() == 0) {
+      printf(
+          "PPUC: WARNING: %s ('%s', number %u) is fired by its switch on the "
+          "board but has no coolDownTime; the board waits 100 ms before the "
+          "switch may fire it again. At %s.\n",
+          itemPath.c_str(), description.c_str(),
+          static_cast<unsigned>(item["number"].as<uint32_t>()),
+          FormatYamlLocation(item.Mark()).c_str());
+    }
+    if (item["minPulseTime"].as<uint32_t>() > 0) {
+      continue;
+    }
     printf(
         "PPUC: WARNING: %s ('%s', number %u) is fired by switch %u on the "
         "board but has no minPulseTime, which is its kick length; the board "

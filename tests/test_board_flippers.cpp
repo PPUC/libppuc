@@ -202,3 +202,28 @@ TEST_CASE("a sling with a kick length is not reported") {
   });
   CHECK(out.find("is fired by switch") == std::string::npos);
 }
+
+TEST_CASE("a sling without a cool-down is reported, a flipper is not") {
+  TempYaml file(FlipperConfig(""));
+  const std::string out = CaptureStdout([&] {
+    PPUC ppuc;
+    ppuc.LoadConfiguration(file.path());
+  });
+  CHECK(out.find("'Left Sling', number 9) is fired by its switch on the board "
+                 "but has no coolDownTime") != std::string::npos);
+  CHECK(out.find("Left Flipper Power', number 47) is fired by its switch") ==
+        std::string::npos);
+}
+
+TEST_CASE("a sling with a cool-down is not reported for it") {
+  std::string yaml = FlipperConfig("");
+  const std::string sling = "    fastFlipSwitch: 61\n";
+  yaml.replace(yaml.find(sling), sling.size(),
+               sling + "    coolDownTime: 80\n");
+  TempYaml file(yaml);
+  const std::string out = CaptureStdout([&] {
+    PPUC ppuc;
+    ppuc.LoadConfiguration(file.path());
+  });
+  CHECK(out.find("has no coolDownTime") == std::string::npos);
+}

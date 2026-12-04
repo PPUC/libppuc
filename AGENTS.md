@@ -116,8 +116,11 @@ Optional metadata parsed and exposed here:
   first. For a coil the game fires again and again, such as Road Show's eyes.
   Refused above 65535, on any other type, and on a flipper winding
   (`HoldsWhileSwitchClosed()`), which a player fires again at once. Not counted
-  as thermal protection: it bounds how often, not how long. Needs io-boards
-  firmware 0.5.12; older firmware ignores the key.
+  as thermal protection: it bounds how often, not how long. For a sling or a
+  jet it is the re-fire lockout too: without one the board falls back to 100
+  ms, and `WarnAboutKicksWithoutLength()` reports the missing value (the config
+  tool proposes 100). Needs io-boards firmware 0.5.12; older firmware ignores
+  the key.
 - `boardFlippers: true` at the root → the boards drive the flippers on their
   own. A flipper button is a `fastFlipSwitch` that holds at least one coil on
   while it is closed, by the board's own rule `FastSwitchOutputHolds()`. Every
