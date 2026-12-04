@@ -459,6 +459,13 @@ TEST_CASE("a solenoid and a motor take a cool-down") {
   CHECK(LoadAndCaptureError(motor + "    coolDownTime: 500\n").empty());
 }
 
+TEST_CASE("a coil as the config tool writes it takes a cool-down") {
+  // config-tool-qt writes every coil as `type: coil`, a solenoid to the board.
+  const auto coil = WithFieldValue(WithPwm(), "    type: solenoid",
+                                   "    type: coil");
+  CHECK(LoadAndCaptureError(coil + "    coolDownTime: 500\n").empty());
+}
+
 TEST_CASE("coolDownTime must be a number of milliseconds") {
   const auto error =
       LoadAndCaptureError(WithPwm() + "    coolDownTime: soon\n");

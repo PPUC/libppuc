@@ -321,6 +321,7 @@ void ValidateRomSpeed(const YAML::Node& item, const std::string& itemPath) {
 }
 
 // Defined below, next to ResolvePwmType which it depends on.
+uint32_t ResolvePwmType(const std::string& type);
 bool HoldsWhileSwitchClosed(const YAML::Node& item);
 
 // How long the board keeps a solenoid or motor off after every activation
@@ -341,8 +342,10 @@ void ValidateCoolDown(const YAML::Node& item, const std::string& itemPath) {
   if (coolDown == 0) {
     return;
   }
-  const std::string type = item["type"].as<std::string>();
-  if (type != "solenoid" && type != "motor") {
+  // By the board's type, as the output is sent: the config tool writes a coil
+  // as "coil", which resolves to a solenoid like any other unknown name.
+  const uint32_t type = ResolvePwmType(item["type"].as<std::string>());
+  if (type != PWM_TYPE_SOLENOID && type != PWM_TYPE_MOTOR) {
     throw std::runtime_error("invalid YAML configuration: '" + itemPath +
                              ".coolDownTime' is only for a solenoid or a motor at " +
                              FormatYamlLocation(item["coolDownTime"].Mark()));
