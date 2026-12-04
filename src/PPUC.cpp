@@ -1647,6 +1647,34 @@ void WarnAboutUnprotectedSolenoids(const YAML::Node& config) {
 
     const std::string description =
         item["description"] ? item["description"].as<std::string>() : "";
+    const uint32_t type = ResolvePwmType(item["type"].as<std::string>());
+
+    if (type == PWM_TYPE_FLASHER) {
+      // The board bounds a flasher bulb by its maxPulseTime, and without one
+      // cuts it after a second (io-boards 0.5.12). That holds, but a value
+      // nobody chose should not go unnoticed.
+      printf(
+          "PPUC: WARNING: %s ('%s', number %u) is a flasher bulb with no "
+          "maxPulseTime; the board cuts it after 1000 ms (firmware 0.5.12; "
+          "older firmware does not bound it at all). Set the longest it may "
+          "stay lit. At %s.\n",
+          itemPath.c_str(), description.c_str(),
+          static_cast<unsigned>(item["number"].as<uint32_t>()),
+          FormatYamlLocation(item.Mark()).c_str());
+      continue;
+    }
+    if (type == PWM_TYPE_SHAKER) {
+      // The effects engine drives a shaker, from its effects only; no pulse
+      // limit applies to it. Deferred (ppuc docs/STABILIZATION_PLAN.md 4.10).
+      printf(
+          "PPUC: WARNING: %s ('%s', number %u) is a shaker: the board drives "
+          "it from its effects only, and nothing on the board bounds it; "
+          "maxPulseTime does not apply. At %s.\n",
+          itemPath.c_str(), description.c_str(),
+          static_cast<unsigned>(item["number"].as<uint32_t>()),
+          FormatYamlLocation(item.Mark()).c_str());
+      continue;
+    }
 
     printf(
         "PPUC: WARNING: %s ('%s', number %u) has no thermal protection: "

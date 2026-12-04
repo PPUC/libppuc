@@ -121,6 +121,12 @@ Optional metadata parsed and exposed here:
   ms, and `WarnAboutKicksWithoutLength()` reports the missing value (the config
   tool proposes 100). Needs io-boards firmware 0.5.12; older firmware ignores
   the key.
+- `maxPulseTime` on a flasher bulb (`type: flasher` on a PWM output) → the
+  board cuts it there, and without one after 1000 ms (io-boards 0.5.12; before,
+  nothing bounded a flasher). `WarnAboutUnprotectedSolenoids()` reports the
+  missing value as that fallback, not with the coil's advice. A shaker is
+  driven by the board's effects only and nothing bounds it; it is reported as
+  such (deferred, ppuc `docs/STABILIZATION_PLAN.md` 4.10).
 - `boardFlippers: true` at the root → the boards drive the flippers on their
   own. A flipper button is a `fastFlipSwitch` that holds at least one coil on
   while it is closed, by the board's own rule `FastSwitchOutputHolds()`. Every

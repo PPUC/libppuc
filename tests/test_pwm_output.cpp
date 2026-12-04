@@ -386,8 +386,18 @@ TEST_CASE("a flasher on a PWM output is warned about") {
   const auto yaml = WithFieldValue(UnprotectedCoil(), "    type: solenoid",
                                    "    type: flasher");
 
-  CHECK(LoadAndCaptureStdout(yaml).find("no thermal protection") !=
-        std::string::npos);
+  // The board cuts it after a second without a maxPulseTime (io-boards
+  // 0.5.12); the warning says so rather than the coil's advice.
+  const auto out = LoadAndCaptureStdout(yaml);
+  CHECK(out.find("is a flasher bulb with no maxPulseTime; the board cuts it "
+                 "after 1000 ms") != std::string::npos);
+  CHECK(out.find("no thermal protection") == std::string::npos);
+}
+
+TEST_CASE("a flasher with a maxPulseTime is not warned about") {
+  const auto yaml = WithFieldValue(WithPwm(), "    type: solenoid",
+                                   "    type: flasher");
+  CHECK(LoadAndCaptureStdout(yaml).find("flasher bulb") == std::string::npos);
 }
 
 TEST_CASE("a WS2812 flasher is not a pwmOutput entry at all") {
@@ -437,12 +447,14 @@ TEST_CASE("a motor is warned about like a solenoid") {
         std::string::npos);
 }
 
-TEST_CASE("a shaker is warned about like a solenoid") {
+TEST_CASE("a shaker is warned about, without advice that does nothing") {
+  // The effects engine drives it; maxPulseTime does not bound it.
   const auto yaml = WithFieldValue(UnprotectedCoil(), "    type: solenoid",
                                    "    type: shaker");
 
-  CHECK(LoadAndCaptureStdout(yaml).find("no thermal protection") !=
-        std::string::npos);
+  const auto out = LoadAndCaptureStdout(yaml);
+  CHECK(out.find("is a shaker") != std::string::npos);
+  CHECK(out.find("maxPulseTime does not apply") != std::string::npos);
 }
 
 // coolDownTime: how long the board keeps a solenoid or motor off after every
