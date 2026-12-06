@@ -15,6 +15,7 @@
 #include <unordered_map>
 
 #include "Adafruit_NeoPixel.h"
+#include "LedEffects.h"
 #include "RS485Comm.h"
 #include "io-boards/PPUCBoardTypes.h"
 #include "io-boards/PPUCProtocolV2.h"
@@ -1704,22 +1705,11 @@ uint32_t ResolveLedEffectMode(const YAML::Node& node) {
     return node.as<uint32_t>();
   }
 
-  static const std::unordered_map<std::string, uint32_t> kModes = {
-      {"static", 0},          {"blink", 1},          {"breath", 2},
-      {"color_wipe", 3},      {"scan", 13},          {"running_lights", 18},
-      {"twinkle_fade_random", 22},                   {"sparkle", 23},
-      {"strobe", 26},         {"chase_rainbow", 33}, {"running_color", 40},
-      {"running_random", 42}, {"larson_scanner", 43},{"comet", 44},
-      {"fireworks", 45},      {"fire_flicker", 48},  {"tricolor_chase", 54},
-      {"twinklefox", 55},     {"rain", 56},          {"heartbeat", 64},
-      {"multi_comet", 66},    {"popcorn", 68},       {"oscillator", 69},
-  };
-
-  const auto it = kModes.find(value);
-  if (it == kModes.end()) {
+  const std::optional<uint32_t> mode = ppuc::LedEffectModeByName(value);
+  if (!mode) {
     throw YAML::Exception(node.Mark(), "unknown LED effect '" + value + "'");
   }
-  return it->second;
+  return *mode;
 }
 
 uint32_t ResolvePwmEffectMode(const YAML::Node& node) {
