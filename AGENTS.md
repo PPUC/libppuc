@@ -182,8 +182,9 @@ Optional metadata parsed and exposed here:
 `tools/check-schema-drift.py <exported-game.yml>...` compares a real
 config-tool export against the keys this validator names, in both directions. A
 key an export contains and the validator does not know is silently ignored -
-which is what a typo in a game YAML looks like today. CI runs it against the
-exports in `mkalkbrenner/ppuc_games`. Pass `--new-export` when checking a single
+which is what a typo in a game YAML looks like today. ppuc's CI runs it against
+Time Warp's `tmwrp/io-boards.yaml` in `mkalkbrenner/ppuc_games`, the reference
+export, which config-tool-qt writes from the project beside it. Pass `--new-export` when checking a single
 freshly created game: the "validated but never exported" direction asks whether
 *any* game uses a key, which one game cannot answer.
 

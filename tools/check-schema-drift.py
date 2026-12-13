@@ -17,7 +17,11 @@ exported game and the keys out of the validator, and reports:
     below rather than a failure.
 
 It deliberately parses rather than executes: running the exporter needs a
-database, and this has to be cheap enough for CI.
+built config-tool-qt, and this has to be cheap enough for CI.
+
+The reference export is Time Warp's io-boards.yaml in ppuc_games, written by
+config-tool-qt from the project beside it. It is meant to use every key that a
+pinmame game can, so a key it lacks needs a reason in KNOWN_ABSENT.
 
 Both directions only make sense over every export there is. Checking one file
 asks "does any game use this key", and the answer for a single game is no for
@@ -42,10 +46,13 @@ KNOWN_ABSENT = {
     "lampMatrix": "optional; only games driving an original lamp matrix from an Out_8x10",
     "dualWinding": "optional; games must be re-exported since config-tool gained the field",
     "eosSwitch": "optional; same as dualWinding",
-    "holdWinding": "optional; no game has a separately driven flipper pair yet",
     "stopSwitches": "optional; no exported game has a flipper EOS or a motor yet",
     "slowSwitches": "optional; no game has marked a board yet",
     "virtual": "optional; no exported game declares a board that is not built",
+    # Time Warp, the reference export, has no use for these three.
+    "firstInChain": "optional; for a board whose switch a coil answers at once, such as an opto in front of a diverter; Time Warp has none",
+    "ignoreGameOn": "optional; for a coil the ROM drives with no game running, such as Dirty Harry's gun search; Time Warp has none",
+    "romSpeed": "optional; motor only, and Time Warp has no motor",
     "options": "optional LED effect field",
     "fadeRate": "optional LED effect field",
     "gamma": "optional LED strip field",
@@ -57,12 +64,8 @@ KNOWN_ABSENT = {
     # switchMatrix sub-fields. Absent for the same reason the section is.
     "activeLow": "switchMatrix sub-field",
     "rows": "switchMatrix sub-field",
-    # Effect trigger and LED sub-fields that these games do not use.
+    # Sub-fields that the reference export does not use.
     "coil": "coilGiMappings sub-field",
-    "source": "effect trigger sub-field; these games use named triggers",
-    "value": "effect trigger sub-field",
-    "simpleTrigger": "optional effect trigger form",
-    "colors": "multi-colour effect field; these games set a single color",
     "onBrightness": "optional LED field",
     "offBrightness": "optional LED field",
 }
