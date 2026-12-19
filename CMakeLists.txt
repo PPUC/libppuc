@@ -107,6 +107,8 @@ set_source_files_properties(src/PPUC.cpp PROPERTIES
    COMPILE_DEFINITIONS "PPUC_LIBRARY_SHA=\"${_libppuc_effective_sha}\"")
 
 set(PPUC_SOURCES
+   src/BusTransport.h
+   src/BusTransport.cpp
    src/RS485Comm.h
    src/RS485Comm.cpp
    src/PPUC.h
@@ -231,6 +233,8 @@ if(BUILD_TESTS)
       tests/test_fast_flips.cpp
       tests/test_virtual_switches.cpp
       tests/test_led_effects.cpp
+      tests/SimulatorFixture.h
+      tests/test_simulator.cpp
       third-party/include/io-boards/ProtocolConformance.cpp
    )
 

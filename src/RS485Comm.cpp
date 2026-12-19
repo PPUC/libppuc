@@ -109,8 +109,6 @@ std::string NormalizeSerialDevice(const char* device, bool debug) {
 
 RS485Comm::RS485Comm() {
   m_pThread = NULL;
-  m_pSerialPort = NULL;
-  m_pSerialPortConfig = NULL;
   m_runtimeConfig = ppuc::v2::RuntimeConfig();
   m_nextSwitchPollAt = std::chrono::steady_clock::now();
   m_nextSwitchRefreshAt = std::chrono::steady_clock::time_point::max();
@@ -348,25 +346,24 @@ uint32_t RS485Comm::SwitchReadTimeoutMs() const {
 
 bool RS485Comm::WriteBytes(const char* context, const uint8_t* buffer,
                            size_t size) {
-  if (m_pSerialPort == NULL) {
+  if (!m_bus) {
     return false;
   }
 
-  const int written = sp_blocking_write(m_pSerialPort, buffer, size,
+  const int written = m_bus->BlockingWrite(buffer, size,
                                         RS485_COMM_SERIAL_WRITE_TIMEOUT);
   if (written == static_cast<int>(size)) {
     return true;
   }
 
   if (written < 0) {
-    char* errorMessage = sp_last_error_message();
-    if (errorMessage) {
+    const std::string errorMessage = m_bus->LastError();
+    if (!errorMessage.empty()) {
       ReportAnomaly(Anomaly::SerialWrite, "Serial write failed for %s: %s",
-                    context, errorMessage);
-      sp_free_error_message(errorMessage);
+                    context, errorMessage.c_str());
     } else {
       ReportAnomaly(Anomaly::SerialWrite,
-                    "Serial write failed for %s: libserialport error %d",
+                    "Serial write failed for %s: transport error %d",
                     context, written);
     }
   } else {
@@ -750,7 +747,7 @@ void RS485Comm::Disconnect() {
     m_pThread = NULL;
   }
 
-  if (m_pSerialPort == NULL) {
+  if (!m_bus) {
     return;
   }
 
@@ -774,33 +771,17 @@ void RS485Comm::Disconnect() {
     SendEvent(&flippersOff);
   }
   SendOutputsOffFrame();
-  sp_drain(m_pSerialPort);
+  m_bus->Drain();
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
-  // Some USB-RS485 adapters/drivers keep modem-control/flow-control state
-  // across close/open cycles. Drain and explicitly deassert those lines before
-  // closing so the next run starts from a neutral adapter state.
-  sp_drain(m_pSerialPort);
-  sp_flush(m_pSerialPort, SP_BUF_INPUT);
-  sp_set_flowcontrol(m_pSerialPort, SP_FLOWCONTROL_NONE);
-  sp_set_rts(m_pSerialPort, SP_RTS_OFF);
-  sp_set_dtr(m_pSerialPort, SP_DTR_OFF);
-
-  if (m_pSerialPortConfig != NULL) {
-    sp_set_config(m_pSerialPort, m_pSerialPortConfig);
-    sp_free_config(m_pSerialPortConfig);
-    m_pSerialPortConfig = NULL;
-  }
-
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-  sp_close(m_pSerialPort);
-  sp_free_port(m_pSerialPort);
-  m_pSerialPort = NULL;
+  // The transport leaves the adapter in a neutral state for the next run
+  // (BusTransport.cpp).
+  m_bus->Close();
+  m_bus.reset();
 }
 
 bool RS485Comm::RestartBoards() {
-  if (m_pSerialPort == NULL) {
+  if (!m_bus) {
     return false;
   }
 
@@ -814,19 +795,19 @@ bool RS485Comm::RestartBoards() {
   if (!SendRestartFrame()) {
     return false;
   }
-  sp_drain(m_pSerialPort);
+  m_bus->Drain();
   // Soft restart keeps the RP2040 alive, but a board with heavier local
   // teardown work (for example WS2812/effects state on the first board on the
   // bus) may need a little longer before it can reliably acknowledge the first
   // config frame of the next session.
   std::this_thread::sleep_for(std::chrono::milliseconds(400));
-  sp_flush(m_pSerialPort, SP_BUF_INPUT);
+  m_bus->FlushInput();
   std::this_thread::sleep_for(std::chrono::milliseconds(250));
   return true;
 }
 
 bool RS485Comm::ResetBoards() {
-  if (m_pSerialPort == NULL) {
+  if (!m_bus) {
     return false;
   }
 
@@ -842,7 +823,7 @@ bool RS485Comm::ResetBoards() {
   }
   std::this_thread::sleep_for(
       std::chrono::milliseconds(WAIT_FOR_IO_BOARD_RESET));
-  sp_flush(m_pSerialPort, SP_BUF_BOTH);
+  m_bus->FlushBoth();
   std::this_thread::sleep_for(std::chrono::milliseconds(300));
   return true;
 }
@@ -867,73 +848,12 @@ bool RS485Comm::Connect(const char* pDevice) {
            RS485_COMM_BAUD_RATE);
   }
 
-  enum sp_return result = sp_get_port_by_name(device, &m_pSerialPort);
-  if (result != SP_OK) {
-    if (m_debug) {
-      printf("sp_get_port_by_name failed for %s: %d\n", device, result);
-    }
+  m_bus = ppuc::OpenBusTransport(device, RS485_COMM_BAUD_RATE, m_debug);
+  if (!m_bus) {
     return false;
   }
 
-  result = sp_open(m_pSerialPort, SP_MODE_READ_WRITE);
-  if (result != SP_OK) {
-    if (m_debug) {
-      printf("sp_open failed for %s: %d\n", device, result);
-    }
-    sp_free_port(m_pSerialPort);
-    m_pSerialPort = NULL;
-    return false;
-  }
-
-  sp_new_config(&m_pSerialPortConfig);
-  sp_get_config(m_pSerialPort, m_pSerialPortConfig);
-  if (sp_set_config_baudrate(m_pSerialPortConfig, RS485_COMM_BAUD_RATE) !=
-      SP_OK) {
-    if (m_debug) {
-      printf("sp_set_baudrate failed\n");
-    }
-    sp_free_config(m_pSerialPortConfig);
-    m_pSerialPortConfig = NULL;
-    sp_close(m_pSerialPort);
-    sp_free_port(m_pSerialPort);
-    m_pSerialPort = NULL;
-    return false;
-  }
-  if (sp_set_config_bits(m_pSerialPortConfig, 8) != SP_OK ||
-      sp_set_config_parity(m_pSerialPortConfig, SP_PARITY_NONE) != SP_OK ||
-      sp_set_config_stopbits(m_pSerialPortConfig, 1) != SP_OK ||
-      sp_set_config_xon_xoff(m_pSerialPortConfig, SP_XONXOFF_DISABLED) !=
-          SP_OK ||
-      sp_set_config_flowcontrol(m_pSerialPortConfig, SP_FLOWCONTROL_NONE) !=
-          SP_OK) {
-    if (m_debug) {
-      printf("sp_set_* serial config failed\n");
-    }
-    sp_free_config(m_pSerialPortConfig);
-    m_pSerialPortConfig = NULL;
-    sp_close(m_pSerialPort);
-    sp_free_port(m_pSerialPort);
-    m_pSerialPort = NULL;
-    return false;
-  }
-  if (sp_set_config(m_pSerialPort, m_pSerialPortConfig) != SP_OK) {
-    if (m_debug) {
-      printf("sp_set_config failed\n");
-    }
-    sp_free_config(m_pSerialPortConfig);
-    m_pSerialPortConfig = NULL;
-    sp_close(m_pSerialPort);
-    sp_free_port(m_pSerialPort);
-    m_pSerialPort = NULL;
-    return false;
-  }
-  // Apply a fully passive host-side serial state. This avoids adapters getting
-  // wedged by inherited flow-control or modem-control settings between runs.
-  sp_set_flowcontrol(m_pSerialPort, SP_FLOWCONTROL_NONE);
-  sp_set_rts(m_pSerialPort, SP_RTS_OFF);
-  sp_set_dtr(m_pSerialPort, SP_DTR_OFF);
-
-  sp_flush(m_pSerialPort, SP_BUF_BOTH);
+  m_bus->FlushBoth();
   // Wait before continuing.
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
@@ -1281,7 +1201,7 @@ PPUCBusHealth RS485Comm::GetBusHealth() const {
 }
 
 bool RS485Comm::SendConfigEvent(ConfigEvent* event) {
-  if (m_pSerialPort == NULL || !event) {
+  if (!m_bus || !event) {
     delete event;
     return false;
   }
@@ -1337,7 +1257,7 @@ bool RS485Comm::SendConfigEvent(ConfigEvent* event) {
       return true;
     }
 
-    sp_flush(m_pSerialPort, SP_BUF_INPUT);
+    m_bus->FlushInput();
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
 
@@ -1378,7 +1298,7 @@ bool RS485Comm::SendConfigEvent(ConfigEvent* event) {
 
 bool RS485Comm::ReceiveConfigAck(uint8_t boardId, uint8_t topic, uint8_t index,
                                  uint8_t key) {
-  if (m_pSerialPort == NULL) {
+  if (!m_bus) {
     return false;
   }
 
@@ -1391,8 +1311,7 @@ bool RS485Comm::ReceiveConfigAck(uint8_t boardId, uint8_t topic, uint8_t index,
     // config-ack frames to be parsed as failures, forcing retries.
     size_t totalRead = 0;
     while (totalRead < bytes) {
-      const int read = sp_blocking_read(
-          m_pSerialPort, dst + totalRead, bytes - totalRead,
+      const int read = m_bus->BlockingRead(dst + totalRead, bytes - totalRead,
           RS485_COMM_SERIAL_READ_TIMEOUT);
       if (read <= 0) {
         if (m_debug) {
@@ -1409,7 +1328,7 @@ bool RS485Comm::ReceiveConfigAck(uint8_t boardId, uint8_t topic, uint8_t index,
   while ((std::chrono::duration_cast<std::chrono::microseconds>(
               std::chrono::steady_clock::now() - start))
              .count() < RS485_COMM_CONFIG_ACK_TIMEOUT_US) {
-    if ((int)sp_input_waiting(m_pSerialPort) <= 0) {
+    if ((int)m_bus->InputWaiting() <= 0) {
       continue;
     }
 
@@ -1498,7 +1417,7 @@ bool RS485Comm::ReceiveConfigAck(uint8_t boardId, uint8_t topic, uint8_t index,
 }
 
 bool RS485Comm::SendSetupFrame() {
-  if (m_pSerialPort == NULL ||
+  if (!m_bus ||
       !ppuc::v2::IsValidRuntimeConfig(m_runtimeConfig)) {
     return false;
   }
@@ -1694,25 +1613,25 @@ void RS485Comm::ReceiveSwitchStateChain(uint8_t firstBoard) {
 // it. Before a suspended board is passed over: if it answers after all, the
 // host reads it rather than transmitting over it.
 bool RS485Comm::BoardStartsAnswering() {
-  if (m_pSerialPort == NULL) {
+  if (!m_bus) {
     return false;
   }
   const auto until = std::chrono::steady_clock::now() +
                      std::chrono::microseconds(RS485_COMM_SUSPENDED_BOARD_GUARD_US);
   while (std::chrono::steady_clock::now() < until) {
-    if (sp_input_waiting(m_pSerialPort) > 0) {
+    if (m_bus->InputWaiting() > 0) {
       return true;
     }
     std::this_thread::sleep_for(std::chrono::microseconds(200));
   }
-  return sp_input_waiting(m_pSerialPort) > 0;
+  return m_bus->InputWaiting() > 0;
 }
 
 // Reads and throws away whatever is still arriving, until the line has been
 // quiet for a couple of byte times, then flushes. Bounded: a line that never
 // goes quiet is noise, and the chain after this one will say so.
 void RS485Comm::DrainInputUntilQuiet() {
-  if (m_pSerialPort == NULL) {
+  if (!m_bus) {
     return;
   }
   constexpr unsigned kQuietMs = 2;
@@ -1720,12 +1639,12 @@ void RS485Comm::DrainInputUntilQuiet() {
   const auto start = std::chrono::steady_clock::now();
   uint8_t scratch[64];
   while (std::chrono::steady_clock::now() - start < kMaxDrain) {
-    if (sp_blocking_read(m_pSerialPort, scratch, sizeof(scratch), kQuietMs) <=
+    if (m_bus->BlockingRead(scratch, sizeof(scratch), kQuietMs) <=
         0) {
       break;
     }
   }
-  sp_flush(m_pSerialPort, SP_BUF_INPUT);
+  m_bus->FlushInput();
 }
 
 uint8_t RS485Comm::GetLogicalNextSwitchBoard(uint8_t board) const {
@@ -1746,7 +1665,7 @@ bool RS485Comm::SendVirtualSwitchReply(uint8_t board, uint8_t nextBoard,
                                        bool* outHadState, bool forceState,
                                        bool replyDelay) {
   auto boardIt = m_virtualSwitchBoards.find(board);
-  if (boardIt == m_virtualSwitchBoards.end() || m_pSerialPort == NULL ||
+  if (boardIt == m_virtualSwitchBoards.end() || !m_bus ||
       !ppuc::v2::IsValidRuntimeConfig(m_runtimeConfig)) {
     return false;
   }
@@ -1830,7 +1749,7 @@ bool RS485Comm::ResyncSession() {
   }
   // Drop any stale switch replies that were still in flight from the previous
   // epoch before the runtime loop starts polling again.
-  sp_flush(m_pSerialPort, SP_BUF_INPUT);
+  m_bus->FlushInput();
   std::this_thread::sleep_for(std::chrono::milliseconds(20));
   // The snapshots queued while nothing went out would follow each other at
   // wire speed, a few milliseconds apart: lamps replaying the frozen stretch,
@@ -1871,7 +1790,7 @@ bool RS485Comm::ResyncSession() {
 }
 
 bool RS485Comm::SendResetFrame() {
-  if (m_pSerialPort == NULL) {
+  if (!m_bus) {
     return false;
   }
 
@@ -1890,7 +1809,7 @@ bool RS485Comm::SendResetFrame() {
 }
 
 bool RS485Comm::SendRestartFrame() {
-  if (m_pSerialPort == NULL) {
+  if (!m_bus) {
     return false;
   }
 
@@ -1910,7 +1829,7 @@ bool RS485Comm::SendRestartFrame() {
 }
 
 void RS485Comm::SettleBusBeforeAdmin() {
-  if (m_pSerialPort == NULL) {
+  if (!m_bus) {
     return;
   }
 
@@ -1929,7 +1848,7 @@ void RS485Comm::SettleBusBeforeAdmin() {
   // for it with a retry on every caller.
   std::this_thread::sleep_for(
       std::chrono::milliseconds(RS485_COMM_ADMIN_SETTLE_MS));
-  sp_flush(m_pSerialPort, SP_BUF_INPUT);
+  m_bus->FlushInput();
 }
 
 PPUCBoardVersion RS485Comm::QueryBoardVersion(uint8_t board,
@@ -1937,7 +1856,7 @@ PPUCBoardVersion RS485Comm::QueryBoardVersion(uint8_t board,
   AdminPortLock portLock(this);
   PPUCBoardVersion result;
   result.board = board;
-  if (m_pSerialPort == NULL || !ppuc::v2::IsValidBoard(board)) {
+  if (!m_bus || !ppuc::v2::IsValidBoard(board)) {
     return result;
   }
 
@@ -1947,7 +1866,7 @@ PPUCBoardVersion RS485Comm::QueryBoardVersion(uint8_t board,
        ++attempt) {
     // Anything still in flight would be read as the reply. On a retry that
     // includes the previous attempt's reply, if it arrived after the deadline.
-    sp_flush(m_pSerialPort, SP_BUF_INPUT);
+    m_bus->FlushInput();
 
     uint8_t query[ppuc::v2::kAdminFrameBytes];
     ppuc::v2::BuildVersionQueryFrame(query, board, m_sequence++, m_epoch);
@@ -1963,7 +1882,7 @@ PPUCBoardVersion RS485Comm::QueryBoardVersion(uint8_t board,
       // that is mid-boot can emit anything, so nothing here assumes the first
       // byte seen is ours.
       uint8_t byte = 0;
-      if (sp_blocking_read(m_pSerialPort, &byte, 1, 5) <= 0) {
+      if (m_bus->BlockingRead(&byte, 1, 5) <= 0) {
         continue;
       }
       if (byte != ppuc::v2::kSyncByte) {
@@ -1984,7 +1903,7 @@ PPUCBoardVersion RS485Comm::QueryBoardVersion(uint8_t board,
       size_t got = 1;
       bool complete = true;
       while (got < sizeof(frame)) {
-        const int read = sp_blocking_read(m_pSerialPort, &frame[got],
+        const int read = m_bus->BlockingRead(&frame[got],
                                           sizeof(frame) - got,
                                           RS485_COMM_SERIAL_READ_TIMEOUT);
         if (read > 0) {
@@ -2048,7 +1967,7 @@ PPUCBoardStats RS485Comm::QueryBoardStats(uint8_t board, uint32_t timeoutMs) {
   AdminPortLock portLock(this);
   PPUCBoardStats result;
   result.board = board;
-  if (m_pSerialPort == NULL || !ppuc::v2::IsValidBoard(board)) {
+  if (!m_bus || !ppuc::v2::IsValidBoard(board)) {
     return result;
   }
 
@@ -2056,7 +1975,7 @@ PPUCBoardStats RS485Comm::QueryBoardStats(uint8_t board, uint32_t timeoutMs) {
 
   for (uint8_t attempt = 0; attempt < RS485_COMM_VERSION_QUERY_ATTEMPTS;
        ++attempt) {
-    sp_flush(m_pSerialPort, SP_BUF_INPUT);
+    m_bus->FlushInput();
 
     uint8_t query[ppuc::v2::kStatsQueryFrameBytes];
     ppuc::v2::BuildStatsQueryFrame(query, board, m_sequence++, m_epoch);
@@ -2069,7 +1988,7 @@ PPUCBoardStats RS485Comm::QueryBoardStats(uint8_t board, uint32_t timeoutMs) {
 
     while (std::chrono::steady_clock::now() < deadline) {
       uint8_t byte = 0;
-      if (sp_blocking_read(m_pSerialPort, &byte, 1, 5) <= 0) {
+      if (m_bus->BlockingRead(&byte, 1, 5) <= 0) {
         continue;
       }
       if (byte != ppuc::v2::kSyncByte) {
@@ -2084,7 +2003,7 @@ PPUCBoardStats RS485Comm::QueryBoardStats(uint8_t board, uint32_t timeoutMs) {
       size_t got = 1;
       bool complete = true;
       while (got < sizeof(frame)) {
-        const int read = sp_blocking_read(m_pSerialPort, &frame[got],
+        const int read = m_bus->BlockingRead(&frame[got],
                                           sizeof(frame) - got,
                                           RS485_COMM_SERIAL_READ_TIMEOUT);
         if (read > 0) {
@@ -2135,11 +2054,11 @@ PPUCBoardDiagnostics RS485Comm::QueryBoardDiagnostics(uint8_t board,
   AdminPortLock portLock(this);
   PPUCBoardDiagnostics result;
   result.board = board;
-  if (m_pSerialPort == NULL || !ppuc::v2::IsValidBoard(board)) {
+  if (!m_bus || !ppuc::v2::IsValidBoard(board)) {
     return result;
   }
 
-  sp_flush(m_pSerialPort, SP_BUF_INPUT);
+  m_bus->FlushInput();
   uint8_t query[ppuc::v2::kDiagnosticsQueryFrameBytes];
   ppuc::v2::BuildDiagnosticsQueryFrame(query, board, m_sequence++, m_epoch);
   if (!WriteBytes("AdminDiagnosticsQuery", query, sizeof(query))) {
@@ -2151,7 +2070,7 @@ PPUCBoardDiagnostics RS485Comm::QueryBoardDiagnostics(uint8_t board,
       std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
   while (std::chrono::steady_clock::now() < deadline) {
     uint8_t byte = 0;
-    if (sp_blocking_read(m_pSerialPort, &byte, 1, 5) <= 0 ||
+    if (m_bus->BlockingRead(&byte, 1, 5) <= 0 ||
         byte != ppuc::v2::kSyncByte) {
       continue;
     }
@@ -2163,7 +2082,7 @@ PPUCBoardDiagnostics RS485Comm::QueryBoardDiagnostics(uint8_t board,
     size_t got = 1;
     while (got < sizeof(frame) &&
            std::chrono::steady_clock::now() < frameDeadline) {
-      const int read = sp_blocking_read(m_pSerialPort, &frame[got],
+      const int read = m_bus->BlockingRead(&frame[got],
                                         sizeof(frame) - got,
                                         RS485_COMM_SERIAL_READ_TIMEOUT);
       if (read > 0) {
@@ -2201,7 +2120,7 @@ bool RS485Comm::AwaitAdminReply(uint8_t board, uint8_t expectedCommand,
 
   while (std::chrono::steady_clock::now() < deadline) {
     uint8_t byte = 0;
-    if (sp_blocking_read(m_pSerialPort, &byte, 1, 5) <= 0) {
+    if (m_bus->BlockingRead(&byte, 1, 5) <= 0) {
       continue;
     }
     if (byte != ppuc::v2::kSyncByte) {
@@ -2220,7 +2139,7 @@ bool RS485Comm::AwaitAdminReply(uint8_t board, uint8_t expectedCommand,
     bool complete = true;
     while (got < sizeof(frame)) {
       const int read =
-          sp_blocking_read(m_pSerialPort, &frame[got], sizeof(frame) - got,
+          m_bus->BlockingRead(&frame[got], sizeof(frame) - got,
                            RS485_COMM_SERIAL_READ_TIMEOUT);
       if (read > 0) {
         got += static_cast<size_t>(read);
@@ -2261,7 +2180,7 @@ PPUCFirmwareUpdateResult RS485Comm::UpdateBoardFirmware(
   PPUCFirmwareUpdateResult result;
   result.board = board;
 
-  if (m_pSerialPort == NULL || image == nullptr || imageBytes == 0) {
+  if (!m_bus || image == nullptr || imageBytes == 0) {
     result.error = "no image or no serial port";
     return result;
   }
@@ -2300,7 +2219,7 @@ PPUCFirmwareUpdateResult RS485Comm::UpdateBoardFirmware(
   // that already staged treats a fresh Begin as a restart.
   for (uint8_t attempt = 0;
        attempt < RS485_COMM_VERSION_QUERY_ATTEMPTS && !begun; ++attempt) {
-    sp_flush(m_pSerialPort, SP_BUF_INPUT);
+    m_bus->FlushInput();
 
     uint8_t begin[ppuc::v2::kUpdateBeginFrameBytes];
     ppuc::v2::BuildUpdateBeginFrame(begin, board, m_sequence++, m_epoch,
@@ -2343,7 +2262,7 @@ PPUCFirmwareUpdateResult RS485Comm::UpdateBoardFirmware(
       // Anything already buffered predates this chunk - a duplicate ack from a
       // retried UpdateBegin, or a late ack for the previous chunk - and would
       // be read in place of this chunk's answer.
-      sp_flush(m_pSerialPort, SP_BUF_INPUT);
+      m_bus->FlushInput();
       if (!WriteBytes("UpdateChunk", chunk.data(), frameBytes)) {
         result.error = "could not send a chunk";
         result.bytesSent = sent;
@@ -2400,7 +2319,7 @@ PPUCFirmwareUpdateResult RS485Comm::UpdateBoardFirmware(
 }
 
 bool RS485Comm::SendSwitchRefreshFrame(uint8_t nextBoard) {
-  if (m_pSerialPort == NULL ||
+  if (!m_bus ||
       !ppuc::v2::IsValidRuntimeConfig(m_runtimeConfig) ||
       !ppuc::v2::IsValidBoard(nextBoard)) {
     return false;
@@ -2421,7 +2340,7 @@ bool RS485Comm::SendSwitchRefreshFrame(uint8_t nextBoard) {
 
 bool RS485Comm::SendMappingFrame(uint8_t domain, uint16_t index,
                                  uint16_t number, uint32_t spacingUs) {
-  if (m_pSerialPort == NULL) {
+  if (!m_bus) {
     return false;
   }
 
@@ -2460,7 +2379,7 @@ bool RS485Comm::SendMappingFrames(uint32_t spacingUs) {
 }
 
 bool RS485Comm::SendOutputStateFrame(uint8_t nextBoard) {
-  if (m_pSerialPort == NULL ||
+  if (!m_bus ||
       !ppuc::v2::IsValidRuntimeConfig(m_runtimeConfig) ||
       !ppuc::v2::IsValidBoard(nextBoard)) {
     return false;
@@ -2484,7 +2403,7 @@ bool RS485Comm::SendOutputStateFrameFromBuffers(uint8_t nextBoard,
                                                 const uint8_t* coils,
                                                 const uint8_t* lamps,
                                                 const uint8_t* giLevels) {
-  if (m_pSerialPort == NULL ||
+  if (!m_bus ||
       !ppuc::v2::IsValidRuntimeConfig(m_runtimeConfig) ||
       !ppuc::v2::IsValidBoard(nextBoard)) {
     return false;
@@ -2569,7 +2488,7 @@ bool RS485Comm::ReceiveSwitchStateFrame(uint8_t expectedBoard,
                                         bool* outHadState,
                                         bool tokenFromPollFrame) {
   m_lastReplyWasSilent = false;
-  if (m_pSerialPort == NULL ||
+  if (!m_bus ||
       !ppuc::v2::IsValidRuntimeConfig(m_runtimeConfig)) {
     return false;
   }
@@ -2587,7 +2506,7 @@ bool RS485Comm::ReceiveSwitchStateFrame(uint8_t expectedBoard,
     size_t totalRead = 0;
     while (totalRead < bytes) {
       const int read =
-          sp_blocking_read(m_pSerialPort, dst + totalRead, bytes - totalRead,
+          m_bus->BlockingRead(dst + totalRead, bytes - totalRead,
                            timeoutMs);
       if (read <= 0) {
         return false;
@@ -2614,7 +2533,7 @@ bool RS485Comm::ReceiveSwitchStateFrame(uint8_t expectedBoard,
       const int64_t remainingUs = switchReplyWindowUs - elapsedUs;
       const uint32_t timeoutMs = static_cast<uint32_t>(
           std::max<int64_t>(1, (remainingUs + 999) / 1000));
-      const int read = sp_blocking_read(m_pSerialPort, dst, 1, timeoutMs);
+      const int read = m_bus->BlockingRead(dst, 1, timeoutMs);
       if (read > 0) {
         return true;
       }
@@ -2783,11 +2702,11 @@ bool RS485Comm::ReceiveSwitchStateFrame(uint8_t expectedBoard,
       "Timed out waiting for V2 switch reply for board token %u (windowUs=%lld readTimeoutMs=%u sawBytes=%s inputWaiting=%d lastOutputSeq=%u epoch=%u)",
       expectedBoard, static_cast<long long>(switchReplyWindowUs),
       static_cast<unsigned>(readTimeoutMs), sawAnyReplyBytes ? "yes" : "no",
-      static_cast<int>(sp_input_waiting(m_pSerialPort)),
+      static_cast<int>(m_bus->InputWaiting()),
       static_cast<unsigned>(m_lastOutputSequenceSent),
       static_cast<unsigned>(m_epoch));
-  if (sp_input_waiting(m_pSerialPort) <= 0) {
-    sp_flush(m_pSerialPort, SP_BUF_INPUT);
+  if (m_bus->InputWaiting() <= 0) {
+    m_bus->FlushInput();
   }
   m_lastReplyWasSilent = !sawAnyReplyBytes;
   return false;
@@ -2862,7 +2781,7 @@ bool RS485Comm::SetGiProgram(const ppuc::v2::GiProgram& program) {
 // Broadcast: the host does not need to know which board carries a string, and
 // one frame reaches them all. Unanswered, so no token and no reply window.
 void RS485Comm::SendDueGiPrograms() {
-  if (!m_giProgramsSupported.load() || m_pSerialPort == NULL) {
+  if (!m_giProgramsSupported.load() || !m_bus) {
     return;
   }
   while (true) {
@@ -2913,7 +2832,7 @@ ppuc::v2::LampColor RS485Comm::GetLampColor(uint16_t lamp) {
 // frame at most (0.6 ms at 250000 baud), never by all of them: the switch
 // poll that follows it carries the optos in front of a diverter.
 void RS485Comm::SendDueLampColor() {
-  if (!m_lampColorsSupported.load() || m_pSerialPort == NULL) {
+  if (!m_lampColorsSupported.load() || !m_bus) {
     return;
   }
   ppuc::v2::LampColor color;
@@ -2947,7 +2866,7 @@ void RS485Comm::SendDueLampColor() {
 }
 
 bool RS485Comm::SendEvent(Event* event) {
-  if (!event || m_pSerialPort == NULL) {
+  if (!event || !m_bus) {
     return false;
   }
 
@@ -2958,7 +2877,7 @@ bool RS485Comm::SendEvent(Event* event) {
 }
 
 Event* RS485Comm::receiveEvent() {
-  if (m_pSerialPort != NULL) {
+  if (m_bus) {
     std::chrono::steady_clock::time_point start =
         std::chrono::steady_clock::now();
 
@@ -2969,32 +2888,32 @@ Event* RS485Comm::receiveEvent() {
                 std::chrono::steady_clock::now() - start))
                .count() < 8000) {
       // printf("Available %d\n", m_serialPort.Available());
-      if ((int)sp_input_waiting(m_pSerialPort) >= 6) {
+      if ((int)m_bus->InputWaiting() >= 6) {
         uint8_t startByte;
-        sp_blocking_read(m_pSerialPort, &startByte, 1,
+        m_bus->BlockingRead(&startByte, 1,
                          RS485_COMM_SERIAL_READ_TIMEOUT);
         if (startByte == 255) {
           uint8_t sourceId;
-          sp_blocking_read(m_pSerialPort, &sourceId, 1,
+          m_bus->BlockingRead(&sourceId, 1,
                            RS485_COMM_SERIAL_READ_TIMEOUT);
           if (sourceId != 0) {
             uint8_t eventIdHigh;
             uint8_t eventIdLow;
-            sp_blocking_read(m_pSerialPort, &eventIdHigh, 1,
+            m_bus->BlockingRead(&eventIdHigh, 1,
                              RS485_COMM_SERIAL_READ_TIMEOUT);
-            sp_blocking_read(m_pSerialPort, &eventIdLow, 1,
+            m_bus->BlockingRead(&eventIdLow, 1,
                              RS485_COMM_SERIAL_READ_TIMEOUT);
             uint16_t eventId = (((uint16_t)eventIdHigh) << 8) + eventIdLow;
             if (eventId != 0) {
               uint8_t value;
-              sp_blocking_read(m_pSerialPort, &value, 1,
+              m_bus->BlockingRead(&value, 1,
                                RS485_COMM_SERIAL_READ_TIMEOUT);
 
               uint8_t stopByte;
-              sp_blocking_read(m_pSerialPort, &stopByte, 1,
+              m_bus->BlockingRead(&stopByte, 1,
                                RS485_COMM_SERIAL_READ_TIMEOUT);
               if (stopByte == 0b10101010) {
-                sp_blocking_read(m_pSerialPort, &stopByte, 1,
+                m_bus->BlockingRead(&stopByte, 1,
                                  RS485_COMM_SERIAL_READ_TIMEOUT);
                 if (stopByte == 0b01010101) {
                   if (m_debug) {
@@ -3021,17 +2940,17 @@ Event* RS485Comm::receiveEvent() {
           }
 
           // Something went wrong after the start byte, try to get back in sync.
-          while (sp_input_waiting(m_pSerialPort) > 0) {
+          while (m_bus->InputWaiting() > 0) {
             if (m_debug) {
               // @todo use logger
               printf("Error: Lost sync, %d bytes remaining\n",
-                     sp_input_waiting(m_pSerialPort));
+                     m_bus->InputWaiting());
             }
             uint8_t stopByte;
-            sp_blocking_read(m_pSerialPort, &stopByte, 1,
+            m_bus->BlockingRead(&stopByte, 1,
                              RS485_COMM_SERIAL_READ_TIMEOUT);
             if (stopByte == 0b10101010) {
-              sp_blocking_read(m_pSerialPort, &stopByte, 1,
+              m_bus->BlockingRead(&stopByte, 1,
                                RS485_COMM_SERIAL_READ_TIMEOUT);
               if (stopByte == 0b01010101) {
                 // Now we should be back in sync.

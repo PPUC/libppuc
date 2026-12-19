@@ -25,7 +25,7 @@
 #include "GiPrograms.h"
 #include "LampColors.h"
 #include "io-boards/Event.h"
-#include "libserialport.h"
+#include "BusTransport.h"
 
 #if _MSC_VER
 #define CALLBACK __stdcall
@@ -434,8 +434,7 @@ class RS485Comm {
   uint8_t m_msg[7];
   uint8_t m_cmsg[12];
 
-  struct sp_port* m_pSerialPort;
-  struct sp_port_config* m_pSerialPortConfig;
+  std::unique_ptr<ppuc::BusTransport> m_bus;
   std::thread* m_pThread;
   std::queue<Event*> m_events;
   std::queue<QueuedOutputSnapshot> m_outputSnapshots;

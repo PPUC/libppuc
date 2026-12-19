@@ -64,6 +64,28 @@ jobs:
             -B build-tests
           cmake --build build-tests -- -j$(nproc)
           ctest --test-dir build-tests --output-on-failure
+      - name: Cache PlatformIO
+        uses: actions/cache@v5
+        with:
+          path: ~/.platformio
+          key: libppuc-platformio-${{ hashFiles('platforms/config.sh') }}
+          restore-keys: |
+            libppuc-platformio-
+      - name: Board simulator tests
+        # tests/test_simulator.cpp against the firmware of the pinned
+        # io-boards, built as io-boards' board simulator (its
+        # docs/SIMULATOR.md). external.sh staged that io-boards already; a
+        # revision from before the simulator is skipped.
+        run: |
+          IOB=external/io-boards/io-boards
+          if [ ! -f "${IOB}/sim/build.sh" ]; then
+            echo "The pinned io-boards has no board simulator; skipped."
+            exit 0
+          fi
+          python3 -m pip install --upgrade platformio
+          # One firmware build generates the PIO headers the simulator needs.
+          (cd "${IOB}" && pio run -e IO_16_8_1 && bash sim/build.sh)
+          PPUC_IO_SIM="$(pwd)/${IOB}/sim/bin" ./build-tests/ppuc_tests -tc='simulator*'
 
   build:
     name: Build libppuc-${{ matrix.platform }}-${{ matrix.arch }}

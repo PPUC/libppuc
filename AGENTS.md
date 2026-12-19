@@ -28,7 +28,9 @@ Main files:
 - `src/PPUC.cpp` (~1.9k lines): YAML load + schema validation, board and device
   registration, config frame generation, mapping derivation, virtual-board
   handling, public API.
-- `src/RS485Comm.cpp` (~2k lines): serial transport via `libserialport`, `v2`
+- `src/BusTransport.*`: the bus itself, libserialport or the board
+  simulator's socket (see Transport below).
+- `src/RS485Comm.cpp` (~2k lines): `v2`
   frame encode/decode, runtime output loop, token-ring switch polling, epoch
   session resync, timing constants.
 - `src/RS485Comm.h`: transport state, runtime bitmaps, queueing, tuning macros.
@@ -51,9 +53,9 @@ cmake --build build
 - Supported platform/arch combinations live under `platforms/`: `macos/{arm64,
   x64}`, `linux/{x64,aarch64}`, `win/{x64,x86}`, `win-mingw/x64`.
 - CI is `.github/workflows/libppuc.yml`.
-- There are **no automated tests**. CI only proves that the library compiles.
-  Unit tests for YAML validation and mapping derivation are the cheapest
-  stabilization win here and would not touch the timing-sensitive transport.
+- Unit tests (`-DBUILD_TESTS=ON`, `ctest`) cover YAML validation, mapping
+  derivation and the protocol helpers; `tests/test_simulator.cpp` runs the
+  transport end to end against io-boards' board simulator (see Transport).
 - On Linux, hardware RS485 mode is enabled automatically for `/dev/ttyAMA0` and
   `/dev/serial0`, or forced with `PPUC_RS485_HW=1`.
 - Format with `.clang-format` before committing.
@@ -348,6 +350,38 @@ selects the next responder; the chain ends at `kNoBoard`.
   reconfiguration.
 - `ResetFrame`: hard-reboot recovery path. Keep it for wedged boards and
   debugging.
+
+## Transport
+
+`RS485Comm` talks to the bus through `ppuc::BusTransport`
+(`src/BusTransport.*`): blocking read and write with a timeout, bytes
+waiting, drain, flush, close.
+
+- `SerialTransport` is the USB-RS485 adapter or the Raspberry Pi UART through
+  libserialport, opened 8N1 at `ppuc::v2::kBaudRate`, and left with flow
+  control, RTS and DTR off and its old configuration restored when closed.
+- `SocketTransport` is io-boards' board simulator (`../io-boards`
+  `docs/SIMULATOR.md`): a serial port named `sim:<path>` connects to the
+  simulator's bus socket at `<path>`, through `serialPort` in the YAML or
+  `--serial` in ppuc-pinmame. The simulator paces the bytes at the wire's
+  baud rate itself. Not on Windows.
+
+A pseudo-terminal would have needed no second transport, but libserialport
+cannot open one: 250000 baud needs `IOSSIOSPEED` on macOS, and `sp_open()`
+reads the modem lines with `TIOCMGET`; a pty refuses both.
+
+`tests/test_simulator.cpp` runs `PPUC::Connect()` and the run loop against the
+simulator, the firmware of the pinned io-boards: configuration upload, a coil
+bounded by the board, a sling fired from a switch on another board, switches
+reaching `GetNextSwitchState()`, a missing board. It needs `PPUC_IO_SIM`, the
+folder with `ppuc-io-sim` and its board programs (io-boards `sim/build.sh`),
+and skips itself without it. CI builds the simulator from the staged io-boards
+when that revision has one.
+
+```shell
+(cd external/io-boards/io-boards && pio run -e IO_16_8_1 && bash sim/build.sh)
+PPUC_IO_SIM=$PWD/external/io-boards/io-boards/sim/bin build-tests/ppuc_tests -tc='simulator*'
+```
 
 ## Transport Timing
 

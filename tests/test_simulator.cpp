@@ -1,0 +1,290 @@
+// libppuc against the board simulator: the configuration upload, the session,
+// the output frames and the switch chain, end to end with the firmware of the
+// pinned io-boards (io-boards docs/SIMULATOR.md). No ROM, no hardware.
+//
+// Needs PPUC_IO_SIM (see SimulatorFixture.h); skipped without it.
+
+#include "ConfigFixture.h"
+#include "SimulatorFixture.h"
+
+#ifndef _WIN32
+
+#include <memory>
+
+using ppuc_test::Simulator;
+using ppuc_test::SimValue;
+using ppuc_test::TempYaml;
+
+namespace {
+
+// Two boards: an IO_16_8_1 with the coils and an Opto_16 with the coin door
+// and a sling's switch, so the sling's fast flip crosses boards.
+std::string GameYaml(const std::string& port) {
+  return R"YAML(
+ppucVersion: 1
+rom: simtest
+serialPort: )YAML" +
+         port +
+         R"YAML(
+platform: WPC
+debug: false
+coinDoorClosedSwitch: 22
+gameOnSolenoid: 25
+boards:
+  -
+    number: 1
+    type: IO_16_8_1
+    pollEvents: true
+  -
+    number: 2
+    type: Opto_16
+    pollEvents: true
+switches:
+  -
+    description: 'START BUTTON'
+    number: 11
+    board: 1
+    port: 3
+    debounce: 5
+    debounceMode: standard
+    button: true
+  -
+    description: 'COIN DOOR CLOSED'
+    number: 22
+    board: 2
+    port: 3
+    debounce: 5
+    debounceMode: standard
+  -
+    description: 'LEFT SLING'
+    number: 30
+    board: 2
+    port: 4
+    debounce: 2
+    debounceMode: standard
+pwmOutput:
+  -
+    description: 'Outhole Kicker'
+    board: 1
+    port: 19
+    number: 7
+    power: 255
+    minPulseTime: 20
+    maxPulseTime: 120
+    holdPower: 0
+    holdPowerActivationTime: 0
+    fastFlipSwitch: 0
+    type: solenoid
+  -
+    description: 'Left Sling'
+    board: 1
+    port: 20
+    number: 8
+    power: 255
+    minPulseTime: 0
+    maxPulseTime: 40
+    holdPower: 0
+    holdPowerActivationTime: 0
+    fastFlipSwitch: 30
+    coolDownTime: 100
+    type: solenoid
+  -
+    description: 'Game On'
+    board: 1
+    port: 21
+    number: 25
+    power: 255
+    minPulseTime: 0
+    maxPulseTime: 0
+    holdPower: 0
+    holdPowerActivationTime: 0
+    fastFlipSwitch: 0
+    holdWinding: true
+    type: solenoid
+)YAML";
+}
+
+bool IsPin(const std::string& line, int board, int pin) {
+  return SimValue(line, "ev") == "pin" &&
+         SimValue(line, "board") == std::to_string(board) &&
+         SimValue(line, "pin") == std::to_string(pin);
+}
+
+// The simulator's events since `mark`, for a failed check to show.
+std::string Tail(Simulator& sim, size_t mark) {
+  std::string out;
+  const auto lines = sim.Lines();
+  for (size_t i = mark; i < lines.size(); i++) {
+    if (lines[i].find("\"ev\":\"bus\"") != std::string::npos) continue;
+    out += lines[i] + "\n";
+  }
+  return out;
+}
+
+bool WaitForSwitch(PPUC& ppuc, int number, int state, int timeoutMs) {
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+  while (std::chrono::steady_clock::now() < deadline) {
+    while (PPUCSwitchState* s = ppuc.GetNextSwitchState()) {
+      const bool match = s->number == number && s->state == state;
+      delete s;
+      if (match) return true;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  return false;
+}
+
+}  // namespace
+
+TEST_CASE("simulator: config upload, coils and switches through libppuc") {
+  if (ppuc_test::SimulatorDir().empty()) {
+    MESSAGE("PPUC_IO_SIM not set: board simulator tests skipped");
+    return;
+  }
+
+  // The simulator reads only the boards: section.
+  TempYaml boards(GameYaml("unused"));
+  Simulator sim(boards.path());
+  TempYaml game(GameYaml(sim.Port()));
+
+  auto ppuc = std::make_unique<PPUC>();
+  ppuc_test::CaptureStdout([&] { ppuc->LoadConfiguration(game.path()); });
+  bool connected = false;
+  ppuc_test::CaptureStdout([&] { connected = ppuc->Connect(); });
+  REQUIRE_MESSAGE(connected, "PPUC::Connect() against the simulator failed");
+  CHECK_FALSE(ppuc->IsBoardVirtualized(1));
+  CHECK_FALSE(ppuc->IsBoardVirtualized(2));
+  ppuc->StartUpdates();
+
+  SUBCASE("every board acknowledged its configuration") {
+    // The wiring events are what the boards were told.
+    CHECK_FALSE(sim.WaitFor(
+                       [](const std::string& l) {
+                         return SimValue(l, "ev") == "wiring" &&
+                                SimValue(l, "board") == "1" &&
+                                l.find("\"number\":8,\"role\":\"solenoid\"") !=
+                                    std::string::npos;
+                       },
+                       3000)
+                    .empty());
+    CHECK(sim.WaitFor(
+                 [](const std::string& l) {
+                   return SimValue(l, "kind") == "configRefused";
+                 },
+                 200)
+              .empty());
+  }
+
+  SUBCASE("a switch on a simulated board reaches the host") {
+    sim.Switch(11, true);
+    CHECK(WaitForSwitch(*ppuc, 11, 1, 2000));
+    sim.Switch(11, false);
+    CHECK(WaitForSwitch(*ppuc, 11, 0, 2000));
+  }
+
+  SUBCASE("the board bounds a coil the host leaves on") {
+    sim.Switch(22, true);  // coin door closed: outputs allowed
+    REQUIRE(WaitForSwitch(*ppuc, 22, 1, 2000));
+    ppuc->SetSolenoidState(25, 1);  // game on
+    const size_t mark = sim.Mark();
+    ppuc->SetSolenoidState(7, 1);
+    const std::string on = sim.WaitFor(
+        [](const std::string& l) {
+          return IsPin(l, 1, 19) && SimValue(l, "value") != "0";
+        },
+        2000, mark);
+    REQUIRE_FALSE(on.empty());
+    CHECK(SimValue(on, "number") == "7");
+    const std::string off = sim.WaitFor(
+        [](const std::string& l) {
+          return IsPin(l, 1, 19) && SimValue(l, "value") == "0";
+        },
+        2000, mark);
+    REQUIRE_FALSE(off.empty());
+    // maxPulseTime 120, though the host still asks for it.
+    const int onMs = std::atoi(SimValue(off, "onMs").c_str());
+    CHECK(onMs >= 110);
+    CHECK(onMs <= 160);
+    ppuc->SetSolenoidState(7, 0);
+  }
+
+  SUBCASE("a sling fires from a switch on another board") {
+    sim.Switch(22, true);
+    REQUIRE(WaitForSwitch(*ppuc, 22, 1, 2000));
+    // Game on, and seen on the board, before the sling is hit.
+    const size_t gameOn = sim.Mark();
+    ppuc->SetSolenoidState(25, 1);
+    REQUIRE_FALSE(sim.WaitFor(
+                         [](const std::string& l) {
+                           return IsPin(l, 1, 21) &&
+                                  SimValue(l, "value") != "0";
+                         },
+                         3000, gameOn)
+                      .empty());
+    const size_t mark = sim.Mark();
+    sim.PulseSwitch(30, 15);
+    const std::string off = sim.WaitFor(
+        [](const std::string& l) {
+          return IsPin(l, 1, 20) && SimValue(l, "value") == "0" &&
+                 !SimValue(l, "onMs").empty();
+        },
+        2000, mark);
+    REQUIRE_MESSAGE(!off.empty(), Tail(sim, mark));
+    // A kick lasts FAST_SWITCH_KICK_DEFAULT_MS (30) without a minPulseTime,
+    // capped by maxPulseTime 40.
+    const int onMs = std::atoi(SimValue(off, "onMs").c_str());
+    CHECK(onMs >= 25);
+    CHECK(onMs <= 50);
+  }
+
+  SUBCASE("a switch no board serves is reported") {
+    sim.Switch(99, true);
+    CHECK_FALSE(sim.WaitFor(
+                       [](const std::string& l) {
+                         return SimValue(l, "kind") == "switchNotWired" &&
+                                SimValue(l, "number") == "99";
+                       },
+                       1000)
+                    .empty());
+  }
+
+  ppuc->Disconnect();
+}
+
+TEST_CASE("simulator: a board that is not there") {
+  if (ppuc_test::SimulatorDir().empty()) {
+    MESSAGE("PPUC_IO_SIM not set: board simulator tests skipped");
+    return;
+  }
+  TempYaml boards(GameYaml("unused"));
+  Simulator sim(boards.path(), "--absent 2");
+  TempYaml game(GameYaml(sim.Port()));
+
+  SUBCASE("stops the startup unless it is skipped") {
+    auto ppuc = std::make_unique<PPUC>();
+    ppuc_test::CaptureStdout([&] { ppuc->LoadConfiguration(game.path()); });
+    bool connected = true;
+    ppuc_test::CaptureStdout([&] { connected = ppuc->Connect(); });
+    CHECK_FALSE(connected);
+    ppuc->Disconnect();
+  }
+
+  SUBCASE("becomes virtual when skipped, as on a bench (--skip-boards)") {
+    auto ppuc = std::make_unique<PPUC>();
+    ppuc_test::CaptureStdout([&] { ppuc->LoadConfiguration(game.path()); });
+    ppuc->SetSkippedBoardsCsv("2");
+    bool connected = false;
+    ppuc_test::CaptureStdout([&] { connected = ppuc->Connect(); });
+    REQUIRE(connected);
+    CHECK_FALSE(ppuc->IsBoardVirtualized(1));
+    CHECK(ppuc->IsBoardVirtualized(2));
+    ppuc->StartUpdates();
+    // The host answers for the missing board; the present one still reports.
+    sim.Switch(11, true);
+    CHECK(WaitForSwitch(*ppuc, 11, 1, 3000));
+    ppuc->Disconnect();
+  }
+}
+
+#endif
