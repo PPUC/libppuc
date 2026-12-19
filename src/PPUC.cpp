@@ -1935,6 +1935,20 @@ bool PPUC::Connect() {
         continue;
       }
 
+      if (n_board["virtual"] && n_board["virtual"].as<bool>()) {
+        // Declared virtual rather than merely absent. Switches on such a board
+        // have no wiring; the host drives them with SetSwitchState and every
+        // real board consumes them off the bus. Relying on a board "happening
+        // not to answer" would be fragile in exactly the way that produces a
+        // machine where tilt silently does nothing.
+        //
+        // Before anything is sent to it: no board answers for it, and a config
+        // frame nobody acknowledges ends the startup. This used to come after
+        // the platform, coin door, game-on and tilt frames, so a game with a
+        // host-owned board started only where something answered in its place.
+        m_pRS485Comm->AddSkippedBoard(boardNumber);
+      }
+
       m_pRS485Comm->SendConfigEvent(new ConfigEvent(
           boardNumber, (uint8_t)CONFIG_TOPIC_PLATFORM, 0,
           (uint8_t)CONFIG_TOPIC_PLATFORM, m_platform));
@@ -1987,15 +2001,6 @@ bool PPUC::Connect() {
         m_pRS485Comm->SendConfigEvent(new ConfigEvent(
             boardNumber, (uint8_t)CONFIG_TOPIC_TILT_SWITCH, 0,
             (uint8_t)CONFIG_TOPIC_NUMBER, m_tiltSwitch));
-      }
-
-      if (n_board["virtual"] && n_board["virtual"].as<bool>()) {
-        // Declared virtual rather than merely absent. Switches on such a board
-        // have no wiring; the host drives them with SetSwitchState and every
-        // real board consumes them off the bus. Relying on a board "happening
-        // not to answer" would be fragile in exactly the way that produces a
-        // machine where tilt silently does nothing.
-        m_pRS485Comm->AddSkippedBoard(boardNumber);
       }
 
       if (n_board["pollEvents"].as<bool>()) {

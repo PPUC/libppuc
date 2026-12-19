@@ -287,4 +287,36 @@ TEST_CASE("simulator: a board that is not there") {
   }
 }
 
+TEST_CASE("simulator: a declared virtual board needs no hardware") {
+  if (ppuc_test::SimulatorDir().empty()) {
+    MESSAGE("PPUC_IO_SIM not set: board simulator tests skipped");
+    return;
+  }
+  // A ROM-less game's host-owned board (its tilt inhibit switch): nothing on
+  // the bus answers for it, and the simulator does not start one.
+  std::string yaml = GameYaml("unused");
+  const std::string board2 =
+      "    number: 2\n    type: Opto_16\n    pollEvents: true\n";
+  REQUIRE(yaml.find(board2) != std::string::npos);
+  yaml.replace(
+      yaml.find(board2), board2.size(),
+      board2 +
+          "  -\n    number: 3\n    pollEvents: false\n    virtual: true\n");
+  TempYaml boards(yaml);
+  Simulator sim(boards.path());
+  std::string game = yaml;
+  game.replace(game.find("serialPort: unused"),
+               std::string("serialPort: unused").size(),
+               "serialPort: " + sim.Port());
+  TempYaml gameYaml(game);
+  auto ppuc = std::make_unique<PPUC>();
+  ppuc_test::CaptureStdout([&] { ppuc->LoadConfiguration(gameYaml.path()); });
+  bool connected = false;
+  ppuc_test::CaptureStdout([&] { connected = ppuc->Connect(); });
+  REQUIRE(connected);
+  CHECK(ppuc->IsBoardVirtualized(3));
+  CHECK_FALSE(ppuc->IsBoardVirtualized(1));
+  ppuc->Disconnect();
+}
+
 #endif
