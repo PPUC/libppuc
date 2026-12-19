@@ -1910,8 +1910,19 @@ bool PPUC::Connect() {
     m_lamps.clear();
     m_switches.clear();
 
-    auto isSkippedBoard = [this](uint8_t boardNumber) {
-      return m_skippedBoards.count(boardNumber) != 0;
+    // Boards declared `virtual: true`: the host plays them (a ROM-less game's
+    // tilt inhibit switch). Nothing on the bus answers for them, so nothing is
+    // sent to them, from the first frame on and after SetSkippedBoards() too.
+    // They stay in the switch chain like any polled board.
+    std::set<uint8_t> hostOwnedBoards;
+    for (YAML::Node n_board : m_ppucConfig["boards"]) {
+      if (n_board["virtual"] && n_board["virtual"].as<bool>()) {
+        hostOwnedBoards.insert(n_board["number"].as<uint8_t>());
+      }
+    }
+    auto isSkippedBoard = [this, &hostOwnedBoards](uint8_t boardNumber) {
+      return m_skippedBoards.count(boardNumber) != 0 ||
+             hostOwnedBoards.count(boardNumber) != 0;
     };
 
     uint8_t index = 0;
@@ -1931,20 +1942,21 @@ bool PPUC::Connect() {
     for (YAML::Node n_board : boards) {
       const uint8_t boardNumber = n_board["number"].as<uint8_t>();
       configuredBoards.push_back(boardNumber);
-      if (isSkippedBoard(boardNumber)) {
+      if (m_skippedBoards.count(boardNumber) != 0) {
         continue;
       }
 
-      if (n_board["virtual"] && n_board["virtual"].as<bool>()) {
+      if (hostOwnedBoards.count(boardNumber) != 0) {
         // Declared virtual rather than merely absent. Switches on such a board
         // have no wiring; the host drives them with SetSwitchState and every
         // real board consumes them off the bus. Relying on a board "happening
         // not to answer" would be fragile in exactly the way that produces a
         // machine where tilt silently does nothing.
         //
-        // Before anything is sent to it: no board answers for it, and a config
-        // frame nobody acknowledges ends the startup. This used to come after
-        // the platform, coin door, game-on and tilt frames, so a game with a
+        // Before anything is sent to it: a config frame nobody acknowledges
+        // ends the startup. This used to come after the board's platform,
+        // coin door, game-on and tilt frames, and SetSkippedBoards() below
+        // dropped it again before its switches were sent, so a game with a
         // host-owned board started only where something answered in its place.
         m_pRS485Comm->AddSkippedBoard(boardNumber);
       }
@@ -2137,7 +2149,9 @@ bool PPUC::Connect() {
     m_pRS485Comm->SetConfiguredBoards(configuredBoards);
     m_pRS485Comm->SetSwitchNumbersByBoard(switchNumbersByBoard);
     m_pRS485Comm->SetButtonSwitchNumbers(buttonSwitchNumbers);
-    m_pRS485Comm->SetSkippedBoards(m_skippedBoards);
+    std::set<uint8_t> boardsNotOnTheBus = m_skippedBoards;
+    boardsNotOnTheBus.insert(hostOwnedBoards.begin(), hostOwnedBoards.end());
+    m_pRS485Comm->SetSkippedBoards(boardsNotOnTheBus);
 
     // Send switch matrix configuration to I/O boards
     // IMPORTANT: This must be done before sending individual switch configs

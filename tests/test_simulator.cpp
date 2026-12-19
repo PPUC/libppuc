@@ -302,6 +302,13 @@ TEST_CASE("simulator: a declared virtual board needs no hardware") {
       yaml.find(board2), board2.size(),
       board2 +
           "  -\n    number: 3\n    pollEvents: false\n    virtual: true\n");
+  // Its switch, which the host asserts: no frame for it may go out either.
+  const std::string switches = "switches:\n";
+  yaml.replace(
+      yaml.find(switches), switches.size(),
+      switches +
+          "  -\n    description: 'TILT INHIBIT'\n    number: 40\n    board: 3\n"
+          "    port: 3\n    debounce: 5\n    debounceMode: standard\n");
   TempYaml boards(yaml);
   Simulator sim(boards.path());
   std::string game = yaml;
