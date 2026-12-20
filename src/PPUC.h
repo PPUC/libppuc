@@ -280,6 +280,7 @@ class PPUCAPI PPUC {
   std::function<bool()> m_beforeConfigurationHook;
   bool m_stoppedBeforeConfiguration = false;
   std::set<uint8_t> m_skippedBoards;
+  std::set<uint8_t> BoardsOnTheBus() const;
 
   void SendLedConfigBlock(const YAML::Node& items, uint32_t type, uint8_t board,
                           uint32_t port);

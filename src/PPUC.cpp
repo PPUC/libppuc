@@ -3089,6 +3089,26 @@ bool PPUC::IsSwitchVirtualized(int number) {
   return m_pRS485Comm->IsSwitchVirtualized(static_cast<uint16_t>(number));
 }
 
+std::set<uint8_t> PPUC::BoardsOnTheBus() const {
+  // The configured boards that answer on the bus: not the skipped ones, and
+  // not those declared `virtual: true`, which the host plays and nothing on
+  // the bus answers for. The admin queries ask only these, so a host-owned
+  // board is not reported as one that did not answer.
+  std::set<uint8_t> boards;
+  const YAML::Node& configured = m_ppucConfig["boards"];
+  if (!HasSequenceItems(configured)) {
+    return boards;
+  }
+  for (YAML::Node board : configured) {
+    const uint8_t number = board["number"].as<uint8_t>();
+    const bool hostOwned = board["virtual"] && board["virtual"].as<bool>();
+    if (!hostOwned && m_skippedBoards.find(number) == m_skippedBoards.end()) {
+      boards.insert(number);
+    }
+  }
+  return boards;
+}
+
 bool PPUC::IsBoardVirtualized(uint8_t board) {
   return m_pRS485Comm->IsBoardVirtualized(board);
 }
@@ -3114,15 +3134,7 @@ PPUCFirmwareUpdateResult PPUC::UpdateBoardFirmware(
 
 void PPUC::LogBoardLastStarts() {
   m_pRS485Comm->SettleBusBeforeAdmin();
-  const YAML::Node& configured = m_ppucConfig["boards"];
-  if (!HasSequenceItems(configured)) {
-    return;
-  }
-  for (YAML::Node entry : configured) {
-    const uint8_t board = entry["number"].as<uint8_t>();
-    if (m_skippedBoards.find(board) != m_skippedBoards.end()) {
-      continue;
-    }
+  for (uint8_t board : BoardsOnTheBus()) {
     // Short: a board that is not there must not hold up the start.
     const PPUCBoardStats stats = m_pRS485Comm->QueryBoardStats(board, 100);
     if (!stats.responded) {
@@ -3143,16 +3155,7 @@ std::vector<PPUCBoardStats> PPUC::QueryBoardStats(bool settleBus) {
   }
   std::vector<PPUCBoardStats> stats;
 
-  std::set<uint8_t> boards;
-  const YAML::Node& configured = m_ppucConfig["boards"];
-  if (HasSequenceItems(configured)) {
-    for (YAML::Node board : configured) {
-      const uint8_t number = board["number"].as<uint8_t>();
-      if (m_skippedBoards.find(number) == m_skippedBoards.end()) {
-        boards.insert(number);
-      }
-    }
-  }
+  const std::set<uint8_t> boards = BoardsOnTheBus();
 
   for (uint8_t board : boards) {
     stats.push_back(m_pRS485Comm->QueryBoardStats(board));
@@ -3165,18 +3168,7 @@ std::vector<PPUCBoardDiagnostics> PPUC::QueryBoardDiagnostics(bool settleBus) {
     m_pRS485Comm->SettleBusBeforeAdmin();
   }
   std::vector<PPUCBoardDiagnostics> diagnostics;
-  const YAML::Node& configured = m_ppucConfig["boards"];
-  if (!HasSequenceItems(configured)) {
-    return diagnostics;
-  }
-  std::set<uint8_t> boards;
-  for (YAML::Node board : configured) {
-    const uint8_t number = board["number"].as<uint8_t>();
-    if (m_skippedBoards.find(number) == m_skippedBoards.end()) {
-      boards.insert(number);
-    }
-  }
-  for (uint8_t board : boards) {
+  for (uint8_t board : BoardsOnTheBus()) {
     diagnostics.push_back(m_pRS485Comm->QueryBoardDiagnostics(board));
   }
   return diagnostics;
@@ -3189,16 +3181,7 @@ const char* PPUC::DiagnosticsFieldName(uint8_t field) {
 std::vector<PPUCBoardVersion> PPUC::QueryBoardVersions(uint32_t waitForBoardsMs) {
   m_pRS485Comm->SettleBusBeforeAdmin();
 
-  std::set<uint8_t> boards;
-  const YAML::Node& configured = m_ppucConfig["boards"];
-  if (HasSequenceItems(configured)) {
-    for (YAML::Node board : configured) {
-      const uint8_t number = board["number"].as<uint8_t>();
-      if (m_skippedBoards.find(number) == m_skippedBoards.end()) {
-        boards.insert(number);
-      }
-    }
-  }
+  const std::set<uint8_t> boards = BoardsOnTheBus();
 
   // Keyed by board so a board that answers in a later round keeps its place.
   std::map<uint8_t, PPUCBoardVersion> answers;

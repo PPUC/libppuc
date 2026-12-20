@@ -323,6 +323,18 @@ TEST_CASE("simulator: a declared virtual board needs no hardware") {
   REQUIRE(connected);
   CHECK(ppuc->IsBoardVirtualized(3));
   CHECK_FALSE(ppuc->IsBoardVirtualized(1));
+  // The admin queries ask the boards on the bus only: the host-owned one is
+  // not reported as a board that did not answer.
+  for (const PPUCBoardDiagnostics& d : ppuc->QueryBoardDiagnostics()) {
+    CHECK(d.board != 3);
+    CHECK(d.responded);
+  }
+  for (const PPUCBoardStats& s : ppuc->QueryBoardStats()) {
+    CHECK(s.board != 3);
+  }
+  for (const PPUCBoardVersion& v : ppuc->QueryBoardVersions(500)) {
+    CHECK(v.board != 3);
+  }
   ppuc->Disconnect();
 }
 
