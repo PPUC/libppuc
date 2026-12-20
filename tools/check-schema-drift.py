@@ -64,6 +64,8 @@ KNOWN_ABSENT = {
     # switchMatrix sub-fields. Absent for the same reason the section is.
     "activeLow": "switchMatrix sub-field",
     "rows": "switchMatrix sub-field",
+    "strobeTime": "switchMatrix sub-field, optional; IO_16_8_1's matrix strobe, with a firmware default; Time Warp has no matrix",
+    "readDelay": "switchMatrix sub-field, optional; IO_16_8_1's matrix read point, with a firmware default; Time Warp has no matrix",
     # Sub-fields that the reference export does not use.
     "coil": "coilGiMappings sub-field",
     "onBrightness": "optional LED field",
