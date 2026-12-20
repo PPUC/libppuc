@@ -163,6 +163,15 @@ void RS485Comm::SetOutputFrameIntervalMs(uint32_t intervalMs) {
       intervalMs == 0 ? RS485_COMM_DEFAULT_OUTPUT_FRAME_INTERVAL_MS : intervalMs;
 }
 
+void RS485Comm::SetOutputFrameFixedRate(bool fixedRate) {
+  m_outputFramePacing = fixedRate ? ppuc::OutputFramePacing::FixedRate
+                                  : ppuc::OutputFramePacing::AfterChain;
+}
+
+void RS485Comm::SetOutputFrameMinGapUs(uint32_t minGapUs) {
+  m_outputFrameMinGapUs = minGapUs;
+}
+
 void RS485Comm::SetCoilHoldFrames(uint8_t holdFrames) {
   std::lock_guard<std::mutex> lock(m_stateMutex);
   m_coilHoldFrameCount = holdFrames;
@@ -387,6 +396,14 @@ void RS485Comm::Run() {
                 std::chrono::milliseconds(m_switchRefreshIdleMs);
   m_pThread = new std::thread([this]() {
     LogMessage("RS485Comm run thread starting");
+    // macOS only: see OutputPacing.h.
+    if (ppuc::UseOnTimeTimersForThisThread(m_outputFrameIntervalMs * 1000)) {
+      LogMessage("RS485Comm run thread uses on-time timers (macOS)");
+    }
+    // For fixed-rate pacing: when the last output frame went out, and when
+    // its chain ended. Never set yet: the first frame is due at once.
+    ppuc::PacingClock::time_point lastFrameAt{};
+    ppuc::PacingClock::time_point chainEndAt{};
 
     while (!m_stopRequested) {
       // Stand aside for an admin exchange rather than race it for the port.
@@ -411,6 +428,21 @@ void RS485Comm::Run() {
       // host saw nothing - and it is why boards queried later, after the
       // startup poll hold expires, failed more often than the first one.
       std::lock_guard<std::recursive_mutex> portLock(m_portMutex);
+
+      // At a fixed rate the bus stays quiet for the gap after the chain:
+      // nothing below goes out sooner, events and trigger frames included.
+      // After the chain, as ever, they follow it at once and the output
+      // frame waits the whole interval.
+      const bool fixedRate =
+          m_outputFramePacing.load() == ppuc::OutputFramePacing::FixedRate;
+      const uint32_t minGapUs = m_outputFrameMinGapUs.load();
+      if (fixedRate) {
+        const auto quietUntil =
+            chainEndAt + std::chrono::microseconds(minGapUs);
+        if (std::chrono::steady_clock::now() < quietUntil) {
+          std::this_thread::sleep_until(quietUntil);
+        }
+      }
 
       uint8_t eventsSent = 0;
       while (eventsSent++ < RS485_COMM_MAX_EVENTS_TO_SEND) {
@@ -511,9 +543,18 @@ void RS485Comm::Run() {
         //
         // Still holding the port mutex, as the plain sleep did.
         std::unique_lock<std::mutex> lock(m_outputQueueMutex);
-        m_outputWake.wait_for(
-            lock, std::chrono::milliseconds(m_outputFrameIntervalMs),
-            [this] { return m_coilWakePending || m_stopRequested.load(); });
+        // After the chain, the whole interval; at a fixed rate, what is left
+        // of it (see OutputPacing.h).
+        const auto due =
+            fixedRate ? ppuc::FixedRateFrameDue(
+                            lastFrameAt, chainEndAt,
+                            std::chrono::milliseconds(m_outputFrameIntervalMs),
+                            std::chrono::microseconds(minGapUs))
+                      : std::chrono::steady_clock::now() +
+                            std::chrono::milliseconds(m_outputFrameIntervalMs);
+        m_outputWake.wait_until(lock, due, [this] {
+          return m_coilWakePending || m_stopRequested.load();
+        });
         if (m_coilWakePending) {
           m_coilWakePending = false;
           if (!sendSwitchRefresh && !m_outputSnapshots.empty()) {
@@ -543,6 +584,7 @@ void RS485Comm::Run() {
         ApplyCoilHoldover(coilBitmap, holdFrames);
       }
 
+      lastFrameAt = std::chrono::steady_clock::now();
       const bool sent =
           sendSwitchRefresh
               ? SendSwitchRefreshFrame(nextBoard)
@@ -555,9 +597,11 @@ void RS485Comm::Run() {
         std::lock_guard<std::mutex> lock(m_stateMutex);
         ConsumeCoilHoldoverLocked(holdFrames);
       }
+      chainEndAt = std::chrono::steady_clock::now();
       if (nextBoard != ppuc::v2::kNoBoard) {
         ++m_switchPollCycle;
         ReceiveSwitchStateChain(nextBoard);
+        chainEndAt = std::chrono::steady_clock::now();
         if (sendSwitchRefresh && m_switchRefreshIdleMs > 0) {
           m_nextSwitchRefreshAt =
               std::chrono::steady_clock::now() +

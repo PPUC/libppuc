@@ -1434,6 +1434,14 @@ void PPUC::SetOutputFrameIntervalMs(uint32_t intervalMs) {
   m_pRS485Comm->SetOutputFrameIntervalMs(intervalMs);
 }
 
+void PPUC::SetOutputFrameFixedRate(bool fixedRate) {
+  m_pRS485Comm->SetOutputFrameFixedRate(fixedRate);
+}
+
+void PPUC::SetOutputFrameMinGapUs(uint32_t minGapUs) {
+  m_pRS485Comm->SetOutputFrameMinGapUs(minGapUs);
+}
+
 void PPUC::SetDisableFastFlipForTests(bool disableFastFlipForTests) {
   m_disableFastFlipForTests = disableFastFlipForTests;
 }

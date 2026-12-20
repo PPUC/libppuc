@@ -20,6 +20,7 @@
 #include "io-boards/PPUCProtocolV2.h"
 #include "PPUC_structs.h"
 #include "BusRecovery.h"
+#include "OutputPacing.h"
 #include "FastFlips.h"
 #include "VirtualSwitches.h"
 #include "GiPrograms.h"
@@ -51,6 +52,13 @@ static constexpr uint32_t RS485_COMM_BAUD_RATE = ppuc::v2::kBaudRate;
 #define RS485_COMM_OUTPUT_QUEUE_SIZE_MAX 256
 #define RS485_COMM_MAX_EVENTS_TO_SEND 32
 static constexpr uint32_t RS485_COMM_DEFAULT_OUTPUT_FRAME_INTERVAL_MS = 4;
+// With fixed-rate pacing (see OutputPacing.h), the least quiet time between
+// the end of the switch chain and the next output frame. 500 us is 12 byte
+// times: far more than the last board needs to release the bus, and the most
+// that still lets five boards' chain (3.5 ms with the output frame) keep a
+// 4 ms rate. The host sees the chain end late (adapter and UART latency), so
+// the wire is quiet for at least this long.
+static constexpr uint32_t RS485_COMM_DEFAULT_OUTPUT_FRAME_MIN_GAP_US = 500;
 #define RS485_COMM_EFFECT_EVENT_SPACING_US 1000
 #define RS485_COMM_SWITCH_REPLY_MISS_THRESHOLD 3
 #define RS485_COMM_SWITCH_POLL_STARTUP_HOLD_MS 250
@@ -327,6 +335,8 @@ class RS485Comm {
   void SetSwitchReplyDelayUs(uint32_t delayUs);
   void SetSwitchRefreshIdleMs(uint32_t idleMs);
   void SetOutputFrameIntervalMs(uint32_t intervalMs);
+  void SetOutputFrameFixedRate(bool fixedRate);
+  void SetOutputFrameMinGapUs(uint32_t minGapUs);
   void SetCoilHoldFrames(uint8_t holdFrames);
 
  private:
@@ -416,6 +426,10 @@ class RS485Comm {
   uint32_t m_switchReplyDelayUs = 0;
   uint32_t m_switchRefreshIdleMs = 0;
   uint32_t m_outputFrameIntervalMs = RS485_COMM_DEFAULT_OUTPUT_FRAME_INTERVAL_MS;
+  std::atomic<ppuc::OutputFramePacing> m_outputFramePacing{
+      ppuc::OutputFramePacing::AfterChain};
+  std::atomic<uint32_t> m_outputFrameMinGapUs{
+      RS485_COMM_DEFAULT_OUTPUT_FRAME_MIN_GAP_US};
   ppuc::v2::RuntimeConfig m_runtimeConfig;
   std::vector<uint16_t> m_coilIndexToNumber;
   std::vector<uint16_t> m_lampIndexToNumber;

@@ -73,6 +73,12 @@ class PPUCAPI PPUC {
 
   void SetSwitchRefreshIdleMs(uint32_t idleMs);
   void SetOutputFrameIntervalMs(uint32_t intervalMs);
+  // Off (the default): OutputFrameIntervalMs is the quiet time after each
+  // switch chain. On: an output frame every OutputFrameIntervalMs, the chain
+  // inside it, never sooner than `minGapUs` after the chain ended. See
+  // OutputPacing.h. Transport tuning: measure on the cabinet before using it.
+  void SetOutputFrameFixedRate(bool fixedRate);
+  void SetOutputFrameMinGapUs(uint32_t minGapUs);
   void SetCoilHoldFrames(uint8_t holdFrames);
   void SetDisableFastFlipForTests(bool disableFastFlipForTests);
   void SetForceHardReset(bool forceHardReset);

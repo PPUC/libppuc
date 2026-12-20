@@ -11,6 +11,7 @@
 
 #ifndef _WIN32
 
+#include <algorithm>
 #include <memory>
 
 using ppuc_test::Simulator;
@@ -465,3 +466,129 @@ TEST_CASE("simulator: the bus without a game") {
 }
 
 #endif
+
+namespace {
+
+// What the wire carried between two marks: the host's output frames a second,
+// the quiet time after each chain (from the end of a board's frame to the
+// host's next frame), and the collisions.
+struct Cadence {
+  size_t outputFrames = 0;
+  double framesPerSec = 0;
+  double minQuietUs = 1e9;
+  double medianQuietUs = 0;
+  int collisions = 0;
+};
+
+Cadence MeasureCadence(Simulator& sim, int ms) {
+  const size_t mark = sim.Mark();
+  std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+  const auto lines = sim.Lines();
+  Cadence c;
+  double firstStart = -1, lastStart = -1, previousEnd = -1;
+  bool previousFromBoard = false;
+  std::vector<double> quiet;
+  for (size_t i = mark; i < lines.size(); i++) {
+    const std::string& l = lines[i];
+    if (SimValue(l, "ev") != "frame") continue;
+    const std::string type = SimValue(l, "type");
+    if (type == "collision" || SimValue(l, "collision") == "true") {
+      c.collisions++;
+    }
+    const double start = std::atof(SimValue(l, "start").c_str());
+    const double end = start + std::atof(SimValue(l, "us").c_str()) / 1e6;
+    const bool fromBoard = !SimValue(l, "board").empty();
+    if (type == "output" && !fromBoard) {
+      if (firstStart < 0) firstStart = start;
+      lastStart = start;
+      c.outputFrames++;
+    }
+    if (!fromBoard && previousFromBoard) {
+      quiet.push_back((start - previousEnd) * 1e6);
+    }
+    previousEnd = end;
+    previousFromBoard = fromBoard;
+  }
+  if (c.outputFrames > 1) {
+    c.framesPerSec = (c.outputFrames - 1) / (lastStart - firstStart);
+  }
+  if (!quiet.empty()) {
+    std::sort(quiet.begin(), quiet.end());
+    c.minQuietUs = quiet.front();
+    c.medianQuietUs = quiet[quiet.size() / 2];
+  }
+  return c;
+}
+
+}  // namespace
+
+// Runtime.OutputFrameFixedRate: off, the interval is the quiet time after the
+// chain; on, a frame every interval with the chain inside it, and at least
+// the minimum gap after the chain. Five boards, as on Dirty Harry, where it
+// makes the difference between ~130 and ~250 frames a second.
+TEST_CASE(
+    "simulator: output frame pacing after the chain and at a fixed rate") {
+  if (ppuc_test::SimulatorDir().empty()) {
+    MESSAGE("PPUC_IO_SIM not set: board simulator tests skipped");
+    return;
+  }
+  std::string yaml = GameYaml("unused");
+  const std::string board2 =
+      "    number: 2\n    type: Opto_16\n    pollEvents: true\n";
+  REQUIRE(yaml.find(board2) != std::string::npos);
+  yaml.replace(
+      yaml.find(board2), board2.size(),
+      board2 +
+          "  -\n    number: 3\n    type: IO_16_8_1\n    pollEvents: true\n"
+          "  -\n    number: 4\n    type: IO_16_8_1\n    pollEvents: true\n"
+          "  -\n    number: 5\n    type: IO_16_8_1\n    pollEvents: true\n");
+  TempYaml boards(yaml);
+  Simulator sim(boards.path());
+  std::string game = yaml;
+  game.replace(game.find("serialPort: unused"),
+               std::string("serialPort: unused").size(),
+               "serialPort: " + sim.Port());
+  TempYaml gameYaml(game);
+  auto ppuc = std::make_unique<PPUC>();
+  ppuc_test::CaptureStdout([&] { ppuc->LoadConfiguration(gameYaml.path()); });
+  ppuc->SetOutputFrameIntervalMs(4);
+  bool connected = false;
+  ppuc_test::CaptureStdout([&] { connected = ppuc->Connect(); });
+  REQUIRE(connected);
+  ppuc->StartUpdates();
+  sim.Send("{\"cmd\":\"frames\",\"on\":true}");
+  // Past the startup poll hold.
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+
+  const Cadence after = MeasureCadence(sim, 2000);
+  MESSAGE("after the chain: " << after.framesPerSec << " frames/s, quiet "
+                              << after.minQuietUs << " us min, "
+                              << after.medianQuietUs << " us median");
+  REQUIRE(after.outputFrames > 50);
+  // The whole interval after a chain of five boards: well short of 250.
+  CHECK(after.framesPerSec < 175);
+  CHECK(after.medianQuietUs >= 3800);
+  CHECK(after.collisions == 0);
+
+  ppuc->SetOutputFrameMinGapUs(500);
+  ppuc->SetOutputFrameFixedRate(true);
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  const Cadence fixed = MeasureCadence(sim, 2000);
+  MESSAGE("fixed rate: " << fixed.framesPerSec << " frames/s, quiet "
+                         << fixed.minQuietUs << " us min, "
+                         << fixed.medianQuietUs << " us median");
+  REQUIRE(fixed.outputFrames > 50);
+  // Never faster than the interval. How close it comes to 250 depends on how
+  // fast the simulated boards answer, which a loaded machine slows (each
+  // board is a process): on a quiet Mac this is ~240, with the chain inside
+  // the interval. What holds on any machine: the quiet time after the chain
+  // is the gap plus what is left of the interval, not the whole interval.
+  CHECK(fixed.framesPerSec < 255);
+  CHECK(fixed.medianQuietUs < 2500);
+  // The host sees the chain end when its last byte has arrived, then waits
+  // the gap; a little tolerance for when the simulator stamps the frame.
+  CHECK(fixed.minQuietUs >= 450);
+  CHECK(fixed.collisions == 0);
+
+  ppuc->Disconnect();
+}

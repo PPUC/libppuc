@@ -118,6 +118,7 @@ set(PPUC_SOURCES
    src/GiPrograms.h
    src/LampColors.h
    src/LedEffects.h
+   src/OutputPacing.h
    src/VirtualSwitches.h
 )
 
@@ -221,6 +222,7 @@ if(BUILD_TESTS)
       tests/test_switch_groups.cpp
       tests/test_switch_poll_priority.cpp
       tests/test_bus_recovery.cpp
+      tests/test_output_pacing.cpp
       tests/test_unmapped_devices.cpp
       tests/test_coil_gi_mappings.cpp
       tests/test_pwm_output.cpp

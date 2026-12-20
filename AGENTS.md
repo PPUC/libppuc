@@ -279,8 +279,21 @@ a firmware transfer on the simulator.
   packets.
 - One `OutputStateFrame` per iteration carries the complete snapshot. Output
   state is **not** incremental.
-- Default cadence is 4 ms (`RS485_COMM_DEFAULT_OUTPUT_FRAME_INTERVAL_MS`),
-  configurable through `SetOutputFrameIntervalMs()`.
+- Default interval is 4 ms (`RS485_COMM_DEFAULT_OUTPUT_FRAME_INTERVAL_MS`),
+  configurable through `SetOutputFrameIntervalMs()`. What the interval means
+  depends on the pacing (`OutputPacing.h`, `SetOutputFrameFixedRate()`):
+  - **after the chain** (default): the loop waits the whole interval after each
+    switch chain. A cycle is interval + output frame on the wire + chain: about
+    7.5 ms (~130 frames/s) with Dirty Harry's five boards, not 4 ms.
+  - **fixed rate**: a frame every interval, from the start of the last one, the
+    chain inside it, but never sooner than `SetOutputFrameMinGapUs()` (default
+    500 us, `RS485_COMM_DEFAULT_OUTPUT_FRAME_MIN_GAP_US`) after the chain ended.
+    Events and trigger frames wait out the gap too. A chain longer than the
+    interval runs the bus back to back with that gap.
+- On macOS the run thread asks for a time-constraint policy
+  (`UseOnTimeTimersForThisThread()`): a normal thread's 4 ms wait takes ~5.8 ms
+  there (timer leeway), which made a Mac measure the loop ~25 % slower than a
+  Pi. Linux and Windows are unchanged.
 - `header.nextBoard` is the first registered switch board, or `kNoBoard`.
 - After each output frame the host immediately reads the chained switch replies.
 - `SwitchRefreshFrame` is sent through the same chain when the
@@ -420,7 +433,12 @@ Current tuning points in `RS485Comm.h` / `RS485Comm.cpp`:
 - `RS485_COMM_CONFIG_ACK_TIMEOUT_US` (50000),
   `RS485_COMM_CONFIG_ACK_RETRIES` (3),
   `RS485_COMM_INITIAL_CONFIG_ACK_MISS_THRESHOLD` (10)
-- `RS485_COMM_DEFAULT_OUTPUT_FRAME_INTERVAL_MS` (4)
+- `RS485_COMM_DEFAULT_OUTPUT_FRAME_INTERVAL_MS` (4), and the pacing: after the
+  chain (default) or fixed rate with `RS485_COMM_DEFAULT_OUTPUT_FRAME_MIN_GAP_US`
+  (500). ppuc.ini: `Runtime.OutputFrameIntervalMs`, `OutputFrameFixedRate`,
+  `OutputFrameMinGapUs`. Fixed rate roughly doubles the bus load (Dirty Harry
+  in the simulator: 0.35 → 0.77, 112 → 243 frames/s); it stays off until a
+  cabinet has been measured with it (ppuc `docs/BUS_MEASUREMENT.md`).
 - `RS485_COMM_EFFECT_EVENT_SPACING_US` (1000)
 - the switch-reply receive window in `ReceiveSwitchStateFrame()`
 - stale-input flush after a missed chain, short-write retry behavior
@@ -431,7 +449,8 @@ parameters**, not protocol constants — games with more switch boards will need
 retuning. Do not casually retune them while working on unrelated features.
 
 Protocol hardening must not cost throughput or latency: a full output snapshot
-plus the complete switch chain runs every 4 ms. Sequence/loss detection,
+plus the complete switch chain runs every cycle (4 ms plus the chain by
+default, 4 ms at a fixed rate). Sequence/loss detection,
 heartbeats, and error reporting should ride in existing header/status fields or
 idle time rather than adding runtime frames or round trips. Measure before and
 after on hardware.
