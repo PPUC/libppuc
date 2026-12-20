@@ -6,6 +6,7 @@
 
 #include "ConfigFixture.h"
 #include "SimulatorFixture.h"
+#include "io-boards/PPUCProtocolV2.h"
 
 #ifndef _WIN32
 
@@ -336,6 +337,72 @@ TEST_CASE("simulator: a declared virtual board needs no hardware") {
     CHECK(v.board != 3);
   }
   ppuc->Disconnect();
+}
+
+TEST_CASE("simulator: the bus without a game") {
+  if (ppuc_test::SimulatorDir().empty()) {
+    MESSAGE("PPUC_IO_SIM not set: board simulator tests skipped");
+    return;
+  }
+  // Boards 1 and 2 of the game, board 2 left out: a scan must find 1 alone,
+  // and no configuration is loaded on the host.
+  TempYaml boards(GameYaml("unused"));
+  Simulator sim(boards.path(), "--absent 2");
+  auto host = std::make_unique<PPUC>();
+  host->SetSerial(sim.Port().c_str());
+  REQUIRE(host->OpenBus());
+
+  SUBCASE("a scan finds the boards that answer") {
+    const std::vector<PPUCBoardVersion> found = host->ScanBoards();
+    REQUIRE(found.size() == ppuc::v2::kMaxBoards);
+    for (const PPUCBoardVersion& v : found) {
+      CHECK(v.responded == (v.board == 1));
+    }
+    CHECK(found[1].boardType == ppuc::v2::kBoardTypeIo16_8_1);
+    CHECK(found[1].FirmwareOrdinal() > 0);
+    const PPUCBoardStats stats = host->QueryBoardStatsAt(1);
+    CHECK(stats.responded);
+    CHECK_FALSE(host->QueryBoardStatsAt(2, 50).responded);
+    CHECK(host->QueryBoardDiagnosticsAt(1).responded);
+  }
+
+  SUBCASE("a firmware transfer reboots the board into the new image") {
+    std::vector<uint8_t> image(4096);
+    for (size_t i = 0; i < image.size(); ++i) {
+      image[i] = static_cast<uint8_t>(i * 7);
+    }
+    size_t lastSent = 0;
+    const PPUCFirmwareUpdateResult result = host->UpdateBoardFirmware(
+        1, ppuc::v2::kBoardTypeIo16_8_1, image.data(), image.size(),
+        [](uint8_t, size_t sent, size_t, void* user) {
+          *static_cast<size_t*>(user) = sent;
+        },
+        &lastSent);
+    CHECK_MESSAGE(result.ok, result.error);
+    CHECK(lastSent == image.size());
+    // Back after its reboot, saying why it started. The board keeps
+    // answering for the 3 s it gives its LEDs to go dark
+    // (WAIT_FOR_EFFECT_CONTROLLER_RESET) before it restarts.
+    uint8_t cause = 0;
+    for (int i = 0; i < 50 && cause != ppuc::v2::kResetCauseFirmwareUpdate;
+         ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(200));
+      const PPUCBoardStats stats = host->QueryBoardStatsAt(1, 100);
+      cause = stats.responded ? stats.resetCause : 0;
+    }
+    CHECK(cause == ppuc::v2::kResetCauseFirmwareUpdate);
+    CHECK(host->QueryBoardVersionAt(1).responded);
+  }
+
+  SUBCASE("an image for another board type is refused before a byte") {
+    std::vector<uint8_t> image(512, 0xAA);
+    const PPUCFirmwareUpdateResult result = host->UpdateBoardFirmware(
+        1, ppuc::v2::kBoardTypeOpto16, image.data(), image.size());
+    CHECK_FALSE(result.ok);
+    CHECK(result.bytesSent == 0);
+  }
+
+  host->CloseBus();
 }
 
 #endif

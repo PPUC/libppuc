@@ -283,6 +283,12 @@ class RS485Comm {
   // admin query does not spend its window on a stale byte. Call once before a
   // batch of queries, not per query.
   void SettleBusBeforeAdmin();
+  // Whether the runtime loop may send output frames. False on a bus opened for
+  // administration alone (PPUC::OpenBus()), where no loop runs and a firmware
+  // transfer would otherwise be refused as running into the middle of one.
+  // Only while the worker thread is not running; it sets this itself from the
+  // EVENT_RUN events of StartUpdates() and StopUpdates().
+  void SetRuntimeEnabled(bool enabled) { m_runtimeEnabled = enabled; }
 
   PPUCBoardVersion QueryBoardVersion(uint8_t board, uint32_t timeoutMs = 250);
 

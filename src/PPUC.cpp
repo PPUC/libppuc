@@ -1166,6 +1166,38 @@ void PPUC::SetLogMessageCallback(PPUC_LogMessageCallback callback,
 
 void PPUC::Disconnect() { m_pRS485Comm->Disconnect(); }
 
+bool PPUC::OpenBus() {
+  if (!m_pRS485Comm->Connect(m_serial.c_str())) {
+    return false;
+  }
+  m_pRS485Comm->SetRuntimeEnabled(false);
+  return true;
+}
+
+void PPUC::CloseBus() { m_pRS485Comm->Disconnect(); }
+
+std::vector<PPUCBoardVersion> PPUC::ScanBoards(uint32_t timeoutMs) {
+  m_pRS485Comm->SettleBusBeforeAdmin();
+  std::vector<PPUCBoardVersion> versions;
+  for (uint8_t board = 0; board < ppuc::v2::kMaxBoards; ++board) {
+    versions.push_back(m_pRS485Comm->QueryBoardVersion(board, timeoutMs));
+  }
+  return versions;
+}
+
+PPUCBoardVersion PPUC::QueryBoardVersionAt(uint8_t board, uint32_t timeoutMs) {
+  return m_pRS485Comm->QueryBoardVersion(board, timeoutMs);
+}
+
+PPUCBoardStats PPUC::QueryBoardStatsAt(uint8_t board, uint32_t timeoutMs) {
+  return m_pRS485Comm->QueryBoardStats(board, timeoutMs);
+}
+
+PPUCBoardDiagnostics PPUC::QueryBoardDiagnosticsAt(uint8_t board,
+                                                   uint32_t timeoutMs) {
+  return m_pRS485Comm->QueryBoardDiagnostics(board, timeoutMs);
+}
+
 uint8_t PPUC::ResolveLedType(const std::string& type) {
   return ResolveLedTypeValue(type);
 }

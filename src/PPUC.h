@@ -100,6 +100,24 @@ class PPUCAPI PPUC {
 
   bool Connect();
   void Disconnect();
+
+  // The bus alone, for administration without a game: opens the serial port
+  // SetSerial() named (or sim:<socket>), and nothing else. No configuration is
+  // needed or sent, no session is formed and no runtime loop runs, so only the
+  // admin channel is usable: ScanBoards(), the per-address queries below and
+  // UpdateBoardFirmware(). CloseBus() turns every output off, as Disconnect().
+  bool OpenBus();
+  void CloseBus();
+  // Asks every address 0...7 for its firmware version, one at a time. An
+  // address nothing answers comes back with responded == false. timeoutMs is
+  // per attempt; a silent address costs three of them.
+  std::vector<PPUCBoardVersion> ScanBoards(uint32_t timeoutMs = 60);
+  // One address, configured or not.
+  PPUCBoardVersion QueryBoardVersionAt(uint8_t board, uint32_t timeoutMs = 250);
+  PPUCBoardStats QueryBoardStatsAt(uint8_t board, uint32_t timeoutMs = 250);
+  PPUCBoardDiagnostics QueryBoardDiagnosticsAt(uint8_t board,
+                                               uint32_t timeoutMs = 100);
+
   void StartUpdates();
   void StopUpdates();
 

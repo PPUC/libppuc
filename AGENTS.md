@@ -236,6 +236,18 @@ it only happens when the caller forces hard reset
 Shutdown: stop the runtime thread, send `RestartFrame` as a best-effort
 output-off/session-clear, drain and flush the adapter, close the port.
 
+### The bus without a game (`PPUC::OpenBus()`)
+
+`OpenBus()` opens the serial port (or `sim:<socket>`) and nothing else: no
+configuration, no session, no worker thread, the runtime marked stopped so
+`UpdateBoardFirmware()` is allowed. Only the admin channel works then:
+`ScanBoards()` asks addresses 0...7 for their version one at a time, and
+`QueryBoardVersionAt()`, `QueryBoardStatsAt()`, `QueryBoardDiagnosticsAt()` ask
+one address, configured or not. `CloseBus()` sends the all-off frames like
+`Disconnect()`. ppuc's `ppuc-bus` (the config tool's bus access) is built on
+it; covered by `tests/test_simulator.cpp` ("the bus without a game"), including
+a firmware transfer on the simulator.
+
 ### Runtime mapping model
 
 - Coils, lamps, and switches are collected into sorted unique sets, which become
