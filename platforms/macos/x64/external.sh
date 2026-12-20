@@ -32,7 +32,8 @@ IO_BOARDS_EXPECTED_SHA="$(dependency_cache_key "${IO_BOARDS_SHA}" IO_BOARDS_SOUR
 IO_BOARDS_FOUND_SHA="$([ -f io-boards/cache.txt ] && cat io-boards/cache.txt || echo "")"
 IO_BOARDS_ARTIFACTS_OK=0
 if [ -f "${PROJECT_SOURCE_ROOT}/third-party/include/io-boards/PPUCProtocolV2.h" ] &&
-   [ -f "${PROJECT_SOURCE_ROOT}/third-party/include/io-boards/ProtocolConformance.cpp" ]; then
+   [ -f "${PROJECT_SOURCE_ROOT}/third-party/include/io-boards/ProtocolConformance.cpp" ] &&
+   [ -f "${PROJECT_SOURCE_ROOT}/third-party/include/io-boards/SwitchMatrixTiming.h" ]; then
    IO_BOARDS_ARTIFACTS_OK=1
 fi
 
@@ -49,6 +50,7 @@ if [ "${IO_BOARDS_EXPECTED_SHA}" != "${IO_BOARDS_FOUND_SHA}" ] || [ "${IO_BOARDS
    cp -a io-boards/src/PPUCProtocolV2.h ${PROJECT_SOURCE_ROOT}/third-party/include/io-boards/
    cp -a io-boards/src/PPUCBoardTypes.h ${PROJECT_SOURCE_ROOT}/third-party/include/io-boards/
    cp -a io-boards/src/EventDispatcher/Event.h ${PROJECT_SOURCE_ROOT}/third-party/include/io-boards/
+   cp -a io-boards/src/IODevices/SwitchMatrixTiming.h ${PROJECT_SOURCE_ROOT}/third-party/include/io-boards/
 
    # The protocol conformance suite travels with the header it tests, so both
    # sides of the bus assert the same wire contract from identical code.

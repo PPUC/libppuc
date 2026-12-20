@@ -20,6 +20,7 @@
 #include "io-boards/PPUCBoardTypes.h"
 #include "io-boards/PPUCProtocolV2.h"
 #include "io-boards/Event.h"
+#include "io-boards/SwitchMatrixTiming.h"
 #include "io-boards/PPUCPlatforms.h"
 
 namespace {
@@ -615,6 +616,12 @@ void ValidateBoardHardware(const YAML::Node& config) {
       positions = static_cast<uint32_t>(profile.strobedMatrix.strobes) * rows;
       strobedMatrixInUse = HasSequenceItems(switchMatrix["switches"]);
       strobedMatrixBoard = board;
+      if (switchMatrix["strobeTime"] || switchMatrix["readDelay"]) {
+        ThrowHardwareError(switchMatrix, "switchMatrix",
+                           label + " scans its matrix at its own clock; "
+                                   "strobeTime and readDelay are for a "
+                                   "4 column matrix");
+      }
     } else if (profile.has(ppuc::board::kCapSwitchMatrix)) {
       if (rows >= 16 ||
           (profile.matrix.supportedRowsMask & (1u << rows)) == 0) {
@@ -623,6 +630,30 @@ void ValidateBoardHardware(const YAML::Node& config) {
                                    "rows");
       }
       positions = static_cast<uint32_t>(profile.matrix.columns) * rows;
+      // How long a column is strobed and when the rows are read
+      // (io-boards SwitchMatrixTiming.h); the board's defaults when not set.
+      namespace timing = switch_matrix_timing;
+      const uint32_t strobe = switchMatrix["strobeTime"]
+                                  ? switchMatrix["strobeTime"].as<uint32_t>()
+                                  : timing::kDefaultStrobeUs;
+      if (!timing::validStrobe(strobe)) {
+        ThrowHardwareError(switchMatrix["strobeTime"], "switchMatrix.strobeTime",
+                           "a column is strobed " +
+                               std::to_string(timing::kMinStrobeUs) + " to " +
+                               std::to_string(timing::kMaxStrobeUs) +
+                               " microseconds, not " + std::to_string(strobe));
+      }
+      if (switchMatrix["readDelay"] &&
+          !timing::validReadDelay(switchMatrix["readDelay"].as<uint32_t>(),
+                                  strobe)) {
+        ThrowHardwareError(
+            switchMatrix["readDelay"], "switchMatrix.readDelay",
+            "the rows are read " + std::to_string(timing::kMinReadDelayUs) +
+                " microseconds into the strobe at the earliest and by three "
+                "quarters of it (" +
+                std::to_string(strobe * 3 / 4) + ") at the latest, not " +
+                std::to_string(switchMatrix["readDelay"].as<uint32_t>()));
+      }
     } else {
       ThrowHardwareError(switchMatrix, "switchMatrix",
                          label + " cannot scan a switch matrix");
@@ -818,6 +849,8 @@ void ValidatePpucConfiguration(const YAML::Node& config) {
     ValidateRequiredField<uint8_t>(switchMatrix, "switchMatrix", "board");
     ValidateRequiredField<bool>(switchMatrix, "switchMatrix", "activeLow");
     ValidateRequiredField<uint8_t>(switchMatrix, "switchMatrix", "rows");
+    ValidateOptionalField<uint32_t>(switchMatrix, "switchMatrix", "strobeTime");
+    ValidateOptionalField<uint32_t>(switchMatrix, "switchMatrix", "readDelay");
     ValidateOptionalItems(
         switchMatrix, "switches", "switchMatrix",
         [](const YAML::Node& item, const std::string& itemPath) {
@@ -2202,6 +2235,22 @@ bool PPUC::Connect() {
                           (uint8_t)CONFIG_TOPIC_SWITCH_MATRIX, index++,
                           (uint8_t)CONFIG_TOPIC_NUM_ROWS,
                           switchMatrix["rows"].as<uint8_t>()));
+      // Only when set: a board then keeps its defaults, and firmware before
+      // 0.5.13, which knows neither key, gets nothing it ignores.
+      if (switchMatrix["strobeTime"]) {
+        m_pRS485Comm->SendConfigEvent(new ConfigEvent(
+            switchMatrix["board"].as<uint8_t>(),
+            (uint8_t)CONFIG_TOPIC_SWITCH_MATRIX, index++,
+            (uint8_t)CONFIG_TOPIC_STROBE_TIME,
+            switchMatrix["strobeTime"].as<uint32_t>()));
+      }
+      if (switchMatrix["readDelay"]) {
+        m_pRS485Comm->SendConfigEvent(new ConfigEvent(
+            switchMatrix["board"].as<uint8_t>(),
+            (uint8_t)CONFIG_TOPIC_SWITCH_MATRIX, index++,
+            (uint8_t)CONFIG_TOPIC_READ_DELAY,
+            switchMatrix["readDelay"].as<uint32_t>()));
+      }
 
       const YAML::Node& switches = switchMatrix["switches"];
       if (HasSequenceItems(switches)) {

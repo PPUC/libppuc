@@ -172,6 +172,14 @@ Optional metadata parsed and exposed here:
   rows); on an `IO_16x8_matrix` the strobed matrix of 8 columns by 1-16 rows,
   which takes all sixteen inputs and all eight outputs of that board. `port` is
   the position `column * rows + row` in both.
+  - On an `IO_16_8_1`, optional `strobeTime` and `readDelay` (microseconds):
+    how long each column is strobed and when in it the rows are read, sent as
+    `CONFIG_TOPIC_STROBE_TIME` and `CONFIG_TOPIC_READ_DELAY` under
+    `CONFIG_TOPIC_SWITCH_MATRIX`, and only when set. The ranges are io-boards'
+    `SwitchMatrixTiming.h` (20-5000 us, the read by three quarters of the
+    strobe), checked when the YAML loads. Not set, the board uses 250 us and
+    100 us (firmware 0.5.13; before it ignores them). An `IO_16x8_matrix`
+    refuses them: its scan has its own clock.
 - `lampMatrix` → `board`, `rows` (1-10) and `lamps` (`description`, `port`,
   `number`), sent as `CONFIG_TOPIC_LAMP_MATRIX`. Only an `Out_8x10` drives one:
   8 high-side columns by up to 10 low-side rows, `port` again

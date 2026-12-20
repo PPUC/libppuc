@@ -208,6 +208,29 @@ TEST_CASE("IO_16_8_1 keeps its 4 column switch matrix") {
                  "position 32 is outside the matrix"));
 }
 
+TEST_CASE("IO_16_8_1's matrix strobe and read delay are in range") {
+  auto matrix = [](const std::string& timing) {
+    std::string yaml = SwitchMatrix(1, 8, 0);
+    return yaml.replace(yaml.find("  switches:"), 0, timing);
+  };
+  CHECK(LoadAndCaptureError(Boards() + matrix("  strobeTime: 1000\n"
+                                              "  readDelay: 300\n"))
+            .empty());
+  CHECK(LoadAndCaptureError(Boards() + matrix("  readDelay: 150\n")).empty());
+  CHECK(Mentions(LoadAndCaptureError(Boards() + matrix("  strobeTime: 10\n")),
+                 "strobed 20 to 5000 microseconds, not 10"));
+  CHECK(Mentions(LoadAndCaptureError(Boards() + matrix("  strobeTime: 6000\n")),
+                 "not 6000"));
+  // Read by three quarters of the default 250 us strobe at the latest.
+  CHECK(Mentions(LoadAndCaptureError(Boards() + matrix("  readDelay: 200\n")),
+                 "three quarters of it (187) at the latest, not 200"));
+  // IO_16x8_matrix scans at its own clock.
+  std::string strobed = SwitchMatrix(3, 8, 0);
+  strobed.replace(strobed.find("  switches:"), 0, "  strobeTime: 500\n");
+  CHECK(Mentions(LoadAndCaptureError(Boards() + strobed),
+                 "scans its matrix at its own clock"));
+}
+
 TEST_CASE("IO_16x8_matrix scans eight strobes by up to sixteen returns") {
   CHECK(LoadAndCaptureError(Boards() + SwitchMatrix(3, 16, 127)).empty());
   CHECK(LoadAndCaptureError(Boards() + SwitchMatrix(3, 8, 63)).empty());

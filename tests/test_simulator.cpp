@@ -6,6 +6,7 @@
 
 #include "ConfigFixture.h"
 #include "SimulatorFixture.h"
+#include "io-boards/Event.h"
 #include "io-boards/PPUCProtocolV2.h"
 
 #ifndef _WIN32
@@ -250,6 +251,64 @@ TEST_CASE("simulator: config upload, coils and switches through libppuc") {
                     .empty());
   }
 
+  ppuc->Disconnect();
+}
+
+// IO_16_8_1's matrix timing: strobeTime and readDelay reach the board as
+// config tuples under its switch matrix, and it takes them.
+TEST_CASE("simulator: a matrix's strobe and read delay reach the board") {
+  if (ppuc_test::SimulatorDir().empty()) {
+    MESSAGE("PPUC_IO_SIM not set: board simulator tests skipped");
+    return;
+  }
+  const std::string matrix = R"YAML(switchMatrix:
+  description: 'matrix'
+  board: 1
+  activeLow: true
+  rows: 4
+  strobeTime: 400
+  readDelay: 150
+  switches:
+    -
+      description: 'matrix switch'
+      board: 1
+      port: 0
+      number: 40
+)YAML";
+  // Before pwmOutput: the matrix comes first in a game's YAML too.
+  auto withMatrix = [&](const std::string& yaml) {
+    std::string out = yaml;
+    out.insert(out.find("pwmOutput:"), matrix);
+    return out;
+  };
+  TempYaml boards(withMatrix(GameYaml("unused")));
+  Simulator sim(boards.path());
+  TempYaml game(withMatrix(GameYaml(sim.Port())));
+  auto ppuc = std::make_unique<PPUC>();
+  ppuc_test::CaptureStdout([&] { ppuc->LoadConfiguration(game.path()); });
+  bool connected = false;
+  ppuc_test::CaptureStdout([&] { connected = ppuc->Connect(); });
+  REQUIRE_MESSAGE(connected, "PPUC::Connect() against the simulator failed");
+  auto accepted = [&](int key, int value) {
+    return !sim.WaitFor(
+                   [&](const std::string& l) {
+                     return SimValue(l, "ev") == "config" &&
+                            SimValue(l, "board") == "1" &&
+                            SimValue(l, "topic") == std::to_string(120) &&
+                            SimValue(l, "key") == std::to_string(key) &&
+                            SimValue(l, "value") == std::to_string(value);
+                   },
+                   3000)
+                .empty();
+  };
+  CHECK(accepted(CONFIG_TOPIC_STROBE_TIME, 400));
+  CHECK(accepted(CONFIG_TOPIC_READ_DELAY, 150));
+  CHECK(sim.WaitFor(
+               [](const std::string& l) {
+                 return SimValue(l, "kind") == "configRefused";
+               },
+               200)
+            .empty());
   ppuc->Disconnect();
 }
 
