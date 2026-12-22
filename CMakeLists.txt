@@ -223,10 +223,6 @@ if(BUILD_TESTS)
    # ppuc_static, so they do not depend on BUILD_STATIC and can later reach
    # internal helpers if needed.
    add_executable(ppuc_tests
-   # Winsock: the board simulator's bus (sim:<path>, BusTransport.cpp).
-   if(PLATFORM STREQUAL "win" OR PLATFORM STREQUAL "win-mingw")
-      target_link_libraries(ppuc_tests PRIVATE ws2_32)
-   endif()
       ${PPUC_SOURCES}
       tests/main.cpp
       tests/ConfigFixture.h
@@ -251,6 +247,10 @@ if(BUILD_TESTS)
       tests/test_simulator.cpp
       third-party/include/io-boards/ProtocolConformance.cpp
    )
+   # Winsock: the board simulator's bus (sim:<path>, BusTransport.cpp).
+   if(PLATFORM STREQUAL "win" OR PLATFORM STREQUAL "win-mingw")
+      target_link_libraries(ppuc_tests PRIVATE ws2_32)
+   endif()
 
    target_include_directories(ppuc_tests PRIVATE ${PPUC_INCLUDE_DIRS} tests
       third-party/include/io-boards)
