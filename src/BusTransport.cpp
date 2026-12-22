@@ -7,7 +7,21 @@
 
 #include "libserialport.h"
 
-#ifndef _WIN32
+#ifdef _WIN32
+// The board simulator's bus is an AF_UNIX socket on Windows too (Windows 10
+// 1803 and later), so sim:<path> means the same everywhere.
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+// clang-format off
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <afunix.h>
+// clang-format on
+#else
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -115,13 +129,66 @@ std::unique_ptr<BusTransport> OpenSerial(const char* device, int baudRate,
   return std::unique_ptr<BusTransport>(new SerialTransport(port, config));
 }
 
-#ifndef _WIN32
+// The socket calls the simulator's bus needs, for POSIX and Winsock.
+#ifdef _WIN32
+using SocketHandle = SOCKET;
+const SocketHandle kNoSocket = INVALID_SOCKET;
+inline void CloseSocket(SocketHandle s) { closesocket(s); }
+inline bool SocketInterrupted() { return WSAGetLastError() == WSAEINTR; }
+inline bool SocketWouldBlock() { return WSAGetLastError() == WSAEWOULDBLOCK; }
+inline std::string SocketError() {
+  return "socket error " + std::to_string(WSAGetLastError());
+}
+inline int PollSocket(SocketHandle s, short events, int ms) {
+  WSAPOLLFD pfd = {s, events, 0};
+  return WSAPoll(&pfd, 1, ms);
+}
+inline int SocketBytesWaiting(SocketHandle s) {
+  u_long bytes = 0;
+  if (ioctlsocket(s, FIONREAD, &bytes) != 0) return -1;
+  return (int)bytes;
+}
+inline void SetSocketNonBlocking(SocketHandle s) {
+  u_long on = 1;
+  ioctlsocket(s, FIONBIO, &on);
+}
+// Winsock is started once per process; later calls only count.
+inline bool StartSockets() {
+  static const bool started = [] {
+    WSADATA data;
+    return WSAStartup(MAKEWORD(2, 2), &data) == 0;
+  }();
+  return started;
+}
+#else
+using SocketHandle = int;
+const SocketHandle kNoSocket = -1;
+inline void CloseSocket(SocketHandle s) { close(s); }
+inline bool SocketInterrupted() { return errno == EINTR; }
+inline bool SocketWouldBlock() {
+  return errno == EAGAIN || errno == EWOULDBLOCK;
+}
+inline std::string SocketError() { return strerror(errno); }
+inline int PollSocket(SocketHandle s, short events, int ms) {
+  pollfd pfd = {s, events, 0};
+  return poll(&pfd, 1, ms);
+}
+inline int SocketBytesWaiting(SocketHandle s) {
+  int bytes = 0;
+  if (ioctl(s, FIONREAD, &bytes) != 0) return -1;
+  return bytes;
+}
+inline void SetSocketNonBlocking(SocketHandle s) {
+  fcntl(s, F_SETFL, fcntl(s, F_GETFL) | O_NONBLOCK);
+}
+inline bool StartSockets() { return true; }
+#endif
 
 // The board simulator's bus socket. It paces the bytes at the wire's baud
 // rate itself, so this only moves them.
 class SocketTransport : public BusTransport {
  public:
-  explicit SocketTransport(int fd) : m_fd(fd) {}
+  explicit SocketTransport(SocketHandle fd) : m_fd(fd) {}
   ~SocketTransport() override { Close(); }
 
   int BlockingWrite(const void* data, size_t size,
@@ -130,17 +197,17 @@ class SocketTransport : public BusTransport {
     size_t done = 0;
     const auto deadline = Deadline(timeoutMs);
     while (done < size) {
-      const ssize_t n = send(m_fd, p + done, size - done, kSendFlags);
+      const long n = (long)send(m_fd, p + done, (int)(size - done), kSendFlags);
       if (n > 0) {
         done += (size_t)n;
         continue;
       }
-      if (n < 0 && errno == EINTR) continue;
-      if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      if (n < 0 && SocketInterrupted()) continue;
+      if (n < 0 && SocketWouldBlock()) {
         if (!WaitFor(POLLOUT, deadline, timeoutMs)) break;
         continue;
       }
-      m_error = n == 0 ? "simulator closed the bus" : strerror(errno);
+      m_error = n == 0 ? "simulator closed the bus" : SocketError();
       return done > 0 ? (int)done : -1;
     }
     return (int)done;
@@ -151,27 +218,23 @@ class SocketTransport : public BusTransport {
     size_t done = 0;
     const auto deadline = Deadline(timeoutMs);
     while (done < size) {
-      const ssize_t n = recv(m_fd, p + done, size - done, 0);
+      const long n = (long)recv(m_fd, p + done, (int)(size - done), 0);
       if (n > 0) {
         done += (size_t)n;
         continue;
       }
-      if (n < 0 && errno == EINTR) continue;
-      if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      if (n < 0 && SocketInterrupted()) continue;
+      if (n < 0 && SocketWouldBlock()) {
         if (!WaitFor(POLLIN, deadline, timeoutMs)) break;
         continue;
       }
-      m_error = n == 0 ? "simulator closed the bus" : strerror(errno);
+      m_error = n == 0 ? "simulator closed the bus" : SocketError();
       return done > 0 ? (int)done : -1;
     }
     return (int)done;
   }
 
-  int InputWaiting() override {
-    int bytes = 0;
-    if (ioctl(m_fd, FIONREAD, &bytes) != 0) return -1;
-    return bytes;
-  }
+  int InputWaiting() override { return SocketBytesWaiting(m_fd); }
 
   void Drain() override {}
 
@@ -185,8 +248,8 @@ class SocketTransport : public BusTransport {
   std::string LastError() override { return m_error; }
 
   void Close() override {
-    if (m_fd >= 0) close(m_fd);
-    m_fd = -1;
+    if (m_fd != kNoSocket) CloseSocket(m_fd);
+    m_fd = kNoSocket;
   }
 
  private:
@@ -212,41 +275,42 @@ class SocketTransport : public BusTransport {
       if (left <= 0) return false;
       waitMs = (int)left;
     }
-    pollfd pfd = {m_fd, events, 0};
-    return poll(&pfd, 1, waitMs) > 0;
+    return PollSocket(m_fd, events, waitMs) > 0;
   }
 
-  int m_fd;
+  SocketHandle m_fd;
   std::string m_error;
 };
 
 std::unique_ptr<BusTransport> OpenSocket(const char* path, bool debug) {
-  const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-  if (fd < 0) return nullptr;
+  if (!StartSockets()) {
+    if (debug) printf("Cannot start Winsock for the board simulator\n");
+    return nullptr;
+  }
+  const SocketHandle fd = socket(AF_UNIX, SOCK_STREAM, 0);
+  if (fd == kNoSocket) return nullptr;
   sockaddr_un addr = {};
   addr.sun_family = AF_UNIX;
   if (strlen(path) >= sizeof(addr.sun_path)) {
     if (debug) printf("Simulator socket path too long: %s\n", path);
-    close(fd);
+    CloseSocket(fd);
     return nullptr;
   }
   strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
   if (connect(fd, (sockaddr*)&addr, sizeof(addr)) != 0) {
     if (debug)
       printf("Cannot reach the board simulator at %s: %s\n", path,
-             strerror(errno));
-    close(fd);
+             SocketError().c_str());
+    CloseSocket(fd);
     return nullptr;
   }
 #ifdef SO_NOSIGPIPE
   int one = 1;
   setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 #endif
-  fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+  SetSocketNonBlocking(fd);
   return std::unique_ptr<BusTransport>(new SocketTransport(fd));
 }
-
-#endif
 
 }  // namespace
 
@@ -258,12 +322,7 @@ bool IsSimulatorPort(const char* device) {
 std::unique_ptr<BusTransport> OpenBusTransport(const char* device, int baudRate,
                                                bool debug) {
   if (IsSimulatorPort(device)) {
-#ifdef _WIN32
-    if (debug) printf("The board simulator is not available on Windows\n");
-    return nullptr;
-#else
     return OpenSocket(device + strlen(kSimulatorPortPrefix), debug);
-#endif
   }
   return OpenSerial(device, baudRate, debug);
 }

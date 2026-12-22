@@ -129,6 +129,10 @@ set(PPUC_INCLUDE_DIRS
 
 if(BUILD_SHARED)
    add_library(ppuc_shared SHARED ${PPUC_SOURCES})
+   # Winsock: the board simulator's bus (sim:<path>, BusTransport.cpp).
+   if(PLATFORM STREQUAL "win" OR PLATFORM STREQUAL "win-mingw")
+      target_link_libraries(ppuc_shared PUBLIC ws2_32)
+   endif()
 
    target_include_directories(ppuc_shared PUBLIC ${PPUC_INCLUDE_DIRS})
 
@@ -188,6 +192,10 @@ endif()
 
 if(BUILD_STATIC)
    add_library(ppuc_static STATIC ${PPUC_SOURCES})
+   # Winsock: the board simulator's bus (sim:<path>, BusTransport.cpp).
+   if(PLATFORM STREQUAL "win" OR PLATFORM STREQUAL "win-mingw")
+      target_link_libraries(ppuc_static PUBLIC ws2_32)
+   endif()
 
    target_include_directories(ppuc_static PUBLIC ${PPUC_INCLUDE_DIRS})
 
@@ -215,6 +223,10 @@ if(BUILD_TESTS)
    # ppuc_static, so they do not depend on BUILD_STATIC and can later reach
    # internal helpers if needed.
    add_executable(ppuc_tests
+   # Winsock: the board simulator's bus (sim:<path>, BusTransport.cpp).
+   if(PLATFORM STREQUAL "win" OR PLATFORM STREQUAL "win-mingw")
+      target_link_libraries(ppuc_tests PRIVATE ws2_32)
+   endif()
       ${PPUC_SOURCES}
       tests/main.cpp
       tests/ConfigFixture.h
