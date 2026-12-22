@@ -114,6 +114,7 @@ set(PPUC_SOURCES
    src/PPUC.h
    src/PPUC.cpp
    src/PPUC_structs.h
+   src/CpuLeds.h
    src/FastFlips.h
    src/GiPrograms.h
    src/LampColors.h
@@ -243,6 +244,7 @@ if(BUILD_TESTS)
       tests/test_fast_flips.cpp
       tests/test_virtual_switches.cpp
       tests/test_led_effects.cpp
+      tests/test_cpu_leds.cpp
       tests/SimulatorFixture.h
       tests/test_simulator.cpp
       third-party/include/io-boards/ProtocolConformance.cpp

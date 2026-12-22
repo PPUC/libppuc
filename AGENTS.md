@@ -79,7 +79,7 @@ cmake --build build
 `src/PPUC.cpp` owns both parsing and schema validation. Top-level sections:
 `ppucVersion`, `rom`, `serialPort`, `platform`, `debug`, `boards`,
 `dipSwitches`, `switches`, `switchMatrix`, `lampMatrix`, `switchGroups`,
-`pwmOutput`, `ledStripes`, `mechs`. Per-device `effects` blocks carry effect and trigger
+`pwmOutput`, `ledStripes`, `cpuLedStripes`, `mechs`. Per-device `effects` blocks carry effect and trigger
 configuration.
 
 Optional metadata parsed and exposed here:
@@ -341,6 +341,24 @@ and every lamp again after a session resync. The lamp's state stays in the
 output frame. Nothing is sent unless every board that answered
 `QueryBoardVersions()` runs firmware 0.5.11 or later. Covered by
 `tests/test_lamp_colors.cpp`.
+
+### LED strings on the PPUC/CPU
+
+`cpuLedStripes` are strings on the PPUC/CPU's own four LED channels (ports 21
+to 24). They have the fields of `ledStripes` without `board`, and only effects:
+`lamps`, `flashers` and `gi` are configuration errors. Nothing about them goes
+over RS485. `LedEffectScheduler` in `src/CpuLeds.h` decides what each segment
+shows, by the rules of io-boards' `EffectsController`; **change one and the
+other has to follow**. The host reads the strings with `GetCpuLedStrips()` and
+gets every change through `SetCpuLedEffectCallback()`, from a thread of its
+own, so that a slow callback holds up neither the bus nor the game. How the
+effects reach the LEDs is the host's business. The plan is
+`../ppuc/docs/DMD_BOARD_LEDS.md`.
+
+Events are fed in at `SetLampState()`, `TriggerEvent()` and
+`RS485Comm::PushSwitchState()`. A lamp that only triggers an effect here is not
+reported as unmapped. `tests/test_cpu_leds.cpp` covers it, and runs the same
+effects and triggers on a simulated IO board next to it.
 
 ### Switch polling and token ring
 

@@ -61,6 +61,31 @@ struct PPUCLamp {
   : board(b), port(p), type(t), number(n), description(d), color(c) {}
 };
 
+// A LED string on the PPUC/CPU itself (`cpuLedStripes`), not on an IO board.
+struct PPUCCpuLedSegment {
+  uint16_t from = 0;  // first and last LED, 0 based
+  uint16_t to = 0;
+};
+
+struct PPUCCpuLedStrip {
+  uint8_t channel = 0;  // 0-3, port 21-24 in the configuration
+  uint8_t ledType = 0;  // a NEO_* value of Adafruit_NeoPixel
+  uint8_t brightness = 0;
+  uint16_t amount = 0;
+  // Never empty: a string without segments has one over its whole length.
+  std::vector<PPUCCpuLedSegment> segments;
+};
+
+// What a segment of such a string shows from now on. As it stands here: dark.
+struct PPUCCpuLedEffect {
+  uint8_t channel = 0;
+  uint8_t segment = 0;  // position in PPUCCpuLedStrip::segments
+  uint8_t mode = 0;     // WS2812FX FX_MODE_*, 0 is a static color
+  uint16_t speed = 1;
+  uint8_t options = 0;  // WS2812FX segment options
+  uint32_t colors[3] = {0, 0, 0};  // 0xWWRRGGBB
+};
+
 // A running tally of how often the bus needed the mechanisms that protect it.
 //
 // The host carries a number of timeouts, retries and windows - the 40 ms

@@ -10,11 +10,13 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <mutex>
 #include <queue>
 #include <set>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "io-boards/PPUCProtocolV2.h"
@@ -281,6 +283,16 @@ class RS485Comm {
 
   void RegisterSwitchBoard(uint8_t number);
   PPUCSwitchState* GetNextSwitchState();
+  // Called for every switch change GetNextSwitchState() will deliver, from
+  // the thread that found it. Set before Connect(); must not block.
+  void SetSwitchObserver(std::function<void(uint16_t, uint8_t)> observer) {
+    m_switchObserver = std::move(observer);
+  }
+  // Lamps the host itself uses. No board has to have them, so they are not
+  // reported as unmapped.
+  void SetHostLamps(std::set<uint16_t> lamps) {
+    m_hostLamps = std::move(lamps);
+  }
   uint32_t GetCleanSwitchReplyChainCount() const;
   PPUCBusHealth GetBusHealth() const;
 
@@ -459,6 +471,9 @@ class RS485Comm {
   std::queue<Event*> m_events;
   std::queue<QueuedOutputSnapshot> m_outputSnapshots;
   std::queue<PPUCSwitchState*> m_switches;
+  void PushSwitchState(int number, int state);
+  std::function<void(uint16_t, uint8_t)> m_switchObserver;
+  std::set<uint16_t> m_hostLamps;
   std::mutex m_eventQueueMutex;
   // Guards the serial port. The poll thread holds it for one pass; admin
   // exchanges hold it for their duration. Recursive because a firmware update

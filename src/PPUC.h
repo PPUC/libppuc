@@ -29,6 +29,9 @@
 #include <unordered_map>
 
 class RS485Comm;
+namespace ppuc {
+class CpuLeds;
+}
 
 
 struct PPUCCoilGiMapping {
@@ -204,6 +207,24 @@ class PPUCAPI PPUC {
   // The colors a lamp's LEDs are configured with, 0xRRGGBB; empty for a lamp
   // without an LED.
   const std::set<uint32_t>& GetConfiguredLampColors(int lamp) const;
+  // The LED strings on the PPUC/CPU (`cpuLedStripes`). libppuc decides what
+  // they show, from the same triggers and by the same rules as an IO board;
+  // the host passes it on to the hardware. Known after LoadConfiguration().
+  const std::vector<PPUCCpuLedStrip>& GetCpuLedStrips() const {
+    return m_cpuLedStrips;
+  }
+  // Called whenever a segment starts to show something else, or the same
+  // effect anew. All segments are dark at first, and again when Connect()
+  // begins. The calls come from a thread of their own, one at a time, so the
+  // callback may take its time. If it is slow, only the latest state of a
+  // segment is reported.
+  //
+  // A callback set later gets the current state. Once this returns, the
+  // previous one is not called any more; an empty one ends the calls. Not to
+  // be called from the callback itself.
+  void SetCpuLedEffectCallback(
+      std::function<void(const PPUCCpuLedEffect&)> callback);
+
   void SetSwitchState(int number, int state);
   void TriggerEvent(uint8_t source, int number, int value);
   bool IsSwitchVirtualized(int number);
@@ -268,6 +289,9 @@ class PPUCAPI PPUC {
  private:
   YAML::Node m_ppucConfig;
   RS485Comm* m_pRS485Comm;
+  ppuc::CpuLeds* m_pCpuLeds;
+  std::vector<PPUCCpuLedStrip> m_cpuLedStrips;
+  void ConfigureCpuLeds();
   uint8_t ResolveLedType(const std::string& type);
   uint32_t ResolveSwitchDebounceMode(const YAML::Node& node);
   std::vector<PPUCCoil> m_coils;

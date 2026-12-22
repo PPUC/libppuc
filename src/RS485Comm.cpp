@@ -674,7 +674,7 @@ void RS485Comm::QueueEvent(Event* event) {
           it->second < ppuc::v2::kMaxLampBits) {
         std::lock_guard<std::mutex> lock(m_stateMutex);
         ppuc::v2::SetBitmapBit(m_lampBitmap, it->second, event->value != 0);
-      } else {
+      } else if (m_hostLamps.count(event->eventId) == 0) {
         ReportUnmappedDevice(DeviceDomain::Lamp, event->eventId);
       }
       delete event;
@@ -1155,10 +1155,7 @@ bool RS485Comm::SetVirtualSwitchState(uint16_t number, uint8_t state) {
                                normalizedState != 0);
       }
     }
-    {
-      std::lock_guard<std::mutex> lock(m_switchesQueueMutex);
-      m_switches.push(new PPUCSwitchState(number, normalizedState));
-    }
+    PushSwitchState(number, normalizedState);
     return true;
   }
 
@@ -1202,6 +1199,17 @@ void RS485Comm::SetMappings(const std::vector<uint16_t>& coils,
 
 void RS485Comm::SetButtonSwitchNumbers(const std::set<uint16_t>& numbers) {
   m_buttonSwitchNumbers = numbers;
+}
+
+void RS485Comm::PushSwitchState(int number, int state) {
+  {
+    std::lock_guard<std::mutex> lock(m_switchesQueueMutex);
+    m_switches.push(new PPUCSwitchState(number, state));
+  }
+  if (m_switchObserver) {
+    m_switchObserver(static_cast<uint16_t>(number),
+                     static_cast<uint8_t>(state));
+  }
 }
 
 PPUCSwitchState* RS485Comm::GetNextSwitchState() {
@@ -2500,8 +2508,7 @@ void RS485Comm::ApplySwitchBitmapDiff(uint8_t board, const uint8_t* bitmap,
         switchNumber = m_switchIndexToNumber[n];
       }
       NoteSwitchActivity(static_cast<uint16_t>(switchNumber));
-      std::lock_guard<std::mutex> lock(m_switchesQueueMutex);
-      m_switches.push(new PPUCSwitchState(switchNumber, newState ? 1 : 0));
+      PushSwitchState(switchNumber, newState ? 1 : 0);
     }
   }
 
@@ -3049,10 +3056,7 @@ void RS485Comm::PollEvents(int board) {
           break;
 
         case EVENT_SOURCE_SWITCH:
-          m_switchesQueueMutex.lock();
-          m_switches.push(
-              new PPUCSwitchState(event_recv->eventId, event_recv->value));
-          m_switchesQueueMutex.unlock();
+          PushSwitchState(event_recv->eventId, event_recv->value);
           break;
 
         default:

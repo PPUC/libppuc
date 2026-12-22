@@ -15,6 +15,7 @@
 #include <unordered_map>
 
 #include "Adafruit_NeoPixel.h"
+#include "CpuLeds.h"
 #include "LedEffects.h"
 #include "RS485Comm.h"
 #include "io-boards/PPUCBoardTypes.h"
@@ -504,6 +505,163 @@ void ValidateNamedEffectTriggerFields(const YAML::Node& effect,
           FormatYamlLocation(simpleTrigger["value"].Mark()));
     }
   }
+}
+
+// What a LED string has on an IO board and on the PPUC/CPU alike.
+void ValidateLedSegmentsAndEffects(const YAML::Node& ledStripe,
+                                   const std::string& path) {
+  ValidateOptionalItems(
+      ledStripe, "segments", path,
+      [](const YAML::Node& segment, const std::string& segmentPath) {
+        ValidateRequiredField<uint32_t>(segment, segmentPath, "number");
+        ValidateRequiredField<uint32_t>(segment, segmentPath, "from");
+        ValidateRequiredField<uint32_t>(segment, segmentPath, "to");
+      });
+
+  ValidateOptionalItems(
+      ledStripe, "effects", path,
+      [](const YAML::Node& effect, const std::string& effectPath) {
+        ValidateRequiredField<uint32_t>(effect, effectPath, "segment");
+        ValidateLedEffectColorFields(effect, effectPath);
+        ValidateRequiredField<uint32_t>(effect, effectPath, "duration");
+        ValidateEffectModeField(effect, effectPath, "effect");
+        ValidateRequiredField<uint32_t>(effect, effectPath, "reverse");
+        ValidateOptionalField<uint32_t>(effect, effectPath, "fadeRate");
+        ValidateOptionalField<bool>(effect, effectPath, "gamma");
+        ValidateOptionalField<uint32_t>(effect, effectPath, "size");
+        ValidateOptionalField<uint32_t>(effect, effectPath, "options");
+        ValidateRequiredField<uint32_t>(effect, effectPath, "speed");
+        ValidateRequiredField<uint32_t>(effect, effectPath, "mode");
+        ValidateRequiredField<uint32_t>(effect, effectPath, "priority");
+        ValidateRequiredField<int16_t>(effect, effectPath, "repeat");
+        ValidateNamedEffectTriggerFields(effect, effectPath);
+      });
+}
+
+uint32_t ResolveLedEffectMode(const YAML::Node& node);
+
+// The four LED channels of the PPUC/CPU's RP2350, as port numbers.
+constexpr uint32_t kFirstCpuLedPort = 21;
+constexpr uint32_t kLastCpuLedPort = 24;
+// MAX_NUM_SEGMENTS of WS2812FX.
+constexpr size_t kMaxCpuLedSegments = 10;
+
+[[noreturn]] void ThrowCpuLedError(const YAML::Node& item,
+                                   const std::string& path,
+                                   const std::string& what) {
+  throw std::runtime_error("invalid YAML configuration: " + path + " " + what +
+                           " at " + FormatYamlLocation(item.Mark()));
+}
+
+// The strings on the PPUC/CPU. Checked harder than those of a board: what is
+// wrong here would be dropped without a word on the way to the LEDs.
+void ValidateCpuLedStripes(const YAML::Node& config) {
+  std::set<uint32_t> ports;
+  ValidateOptionalItems(
+      config, "cpuLedStripes", "root",
+      [&ports](const YAML::Node& item, const std::string& path) {
+        if (item["board"]) {
+          ThrowCpuLedError(item, path,
+                           "must not name a 'board': these strings hang on "
+                           "the PPUC/CPU, those of a board belong in "
+                           "ledStripes");
+        }
+        for (const char* field : {"lamps", "flashers", "gi"}) {
+          if (item[field] && item[field].size() > 0) {
+            ThrowCpuLedError(
+                item, path,
+                std::string("has '") + field +
+                    "': the PPUC/CPU only plays effects. Assign single LEDs "
+                    "on an IO board, or let a lamp trigger an effect on a "
+                    "segment of one LED");
+          }
+        }
+
+        ValidateRequiredField<uint32_t>(item, path, "port");
+        const uint32_t port = item["port"].as<uint32_t>();
+        if (port < kFirstCpuLedPort || port > kLastCpuLedPort) {
+          ThrowCpuLedError(item, path,
+                           "port " + std::to_string(port) +
+                               " is not a LED port of the PPUC/CPU (21 to 24)");
+        }
+        if (!ports.insert(port).second) {
+          ThrowCpuLedError(item, path,
+                           "port " + std::to_string(port) +
+                               " already has another string");
+        }
+        ValidateRequiredField<std::string>(item, path, "ledType");
+        if (ResolveLedTypeValue(item["ledType"].as<std::string>()) == 0) {
+          ThrowCpuLedError(item, path,
+                           "ledType has unsupported value '" +
+                               item["ledType"].as<std::string>() + "'");
+        }
+        ValidateRequiredField<uint32_t>(item, path, "brightness");
+        if (item["brightness"].as<uint32_t>() > 255) {
+          ThrowCpuLedError(item, path, "brightness must be 0 to 255");
+        }
+        ValidateRequiredField<uint32_t>(item, path, "amount");
+        const uint32_t amount = item["amount"].as<uint32_t>();
+        if (amount < 1 || amount > 0xFFFF) {
+          ThrowCpuLedError(item, path, "amount must be 1 to 65535");
+        }
+        // They are about lamps, so they do nothing here.
+        ValidateOptionalField<uint32_t>(item, path, "afterGlow");
+        ValidateOptionalField<uint32_t>(item, path, "lightUp");
+
+        ValidateLedSegmentsAndEffects(item, path);
+
+        std::set<uint32_t> segments;
+        if (HasSequenceItems(item["segments"])) {
+          if (item["segments"].size() > kMaxCpuLedSegments) {
+            ThrowCpuLedError(item, path, "has more than 10 segments");
+          }
+          for (const YAML::Node& segment : item["segments"]) {
+            const uint32_t number = segment["number"].as<uint32_t>();
+            const std::string label = "segment " + std::to_string(number);
+            if (!segments.insert(number).second) {
+              ThrowCpuLedError(segment, path, "has " + label + " twice");
+            }
+            const uint32_t to = segment["to"].as<uint32_t>();
+            if (segment["from"].as<uint32_t>() > to) {
+              ThrowCpuLedError(segment, path, label + " ends before it begins");
+            }
+            if (to >= amount) {
+              ThrowCpuLedError(segment, path,
+                               label + " goes to LED " + std::to_string(to) +
+                                   ", the last one is " +
+                                   std::to_string(amount - 1));
+            }
+          }
+        } else {
+          segments.insert(0);
+        }
+
+        if (!HasSequenceItems(item["effects"])) {
+          return;
+        }
+        size_t index = 0;
+        for (const YAML::Node& effect : item["effects"]) {
+          const std::string effectPath =
+              path + ".effects[" + std::to_string(index++) + "]";
+          const uint32_t segment = effect["segment"].as<uint32_t>();
+          if (segments.count(segment) == 0) {
+            ThrowCpuLedError(effect, effectPath,
+                             "is for segment " + std::to_string(segment) +
+                                 ", which the string does not have");
+          }
+          if (ResolveLedEffectMode(effect["effect"]) > 0xFF) {
+            ThrowCpuLedError(effect, effectPath,
+                             "effect is not a WS2812FX mode");
+          }
+          if (effect["speed"].as<uint32_t>() > 0xFFFF) {
+            ThrowCpuLedError(effect, effectPath, "speed must be 0 to 65535");
+          }
+          if (effect["repeat"].as<int16_t>() < -2) {
+            ThrowCpuLedError(effect, effectPath,
+                             "repeat must be -2, -1, 0 or a number of times");
+          }
+        }
+      });
 }
 
 // The board type a `boards` entry names, or IO_16_8_1 when it names none.
@@ -1063,56 +1221,14 @@ void ValidatePpucConfiguration(const YAML::Node& config) {
                           ValidateRequiredField<uint32_t>(
                               item, itemPath, "lightUp");
 
-                          ValidateOptionalItems(
-                              item, "segments", itemPath,
-                              [](const YAML::Node& segment,
-                                 const std::string& segmentPath) {
-                                ValidateRequiredField<uint32_t>(
-                                    segment, segmentPath, "number");
-                                ValidateRequiredField<uint32_t>(
-                                    segment, segmentPath, "from");
-                                ValidateRequiredField<uint32_t>(
-                                    segment, segmentPath, "to");
-                              });
-
-                          ValidateOptionalItems(
-                              item, "effects", itemPath,
-                              [](const YAML::Node& effect,
-                                 const std::string& effectPath) {
-                                ValidateRequiredField<uint32_t>(
-                                    effect, effectPath, "segment");
-                                ValidateLedEffectColorFields(effect,
-                                                             effectPath);
-                                ValidateRequiredField<uint32_t>(
-                                    effect, effectPath, "duration");
-                                ValidateEffectModeField(
-                                    effect, effectPath, "effect");
-                                ValidateRequiredField<uint32_t>(
-                                    effect, effectPath, "reverse");
-                                ValidateOptionalField<uint32_t>(
-                                    effect, effectPath, "fadeRate");
-                                ValidateOptionalField<bool>(
-                                    effect, effectPath, "gamma");
-                                ValidateOptionalField<uint32_t>(
-                                    effect, effectPath, "size");
-                                ValidateOptionalField<uint32_t>(
-                                    effect, effectPath, "options");
-                                ValidateRequiredField<uint32_t>(
-                                    effect, effectPath, "speed");
-                                ValidateRequiredField<uint32_t>(
-                                    effect, effectPath, "mode");
-                                ValidateRequiredField<uint32_t>(
-                                    effect, effectPath, "priority");
-                                ValidateRequiredField<int16_t>(
-                                    effect, effectPath, "repeat");
-                                ValidateNamedEffectTriggerFields(
-                                    effect, effectPath);
-                              });
+                          ValidateLedSegmentsAndEffects(item, itemPath);
 
                           ValidateLedConfigBlock(item, "lamps", itemPath);
                           ValidateLedConfigBlock(item, "flashers", itemPath);
                           ValidateLedConfigBlock(item, "gi", itemPath);
                         });
+
+  ValidateCpuLedStripes(config);
 
   ValidateBoardHardware(config);
 }
@@ -1185,11 +1301,16 @@ std::vector<PPUCCoilGiMapping> ParseCoilGiMappings(const YAML::Node& config) {
 
 PPUC::PPUC() {
   m_pRS485Comm = new RS485Comm();
+  m_pCpuLeds = new ppuc::CpuLeds();
+  m_pRS485Comm->SetSwitchObserver([this](uint16_t number, uint8_t state) {
+    m_pCpuLeds->HandleEvent(EVENT_SOURCE_SWITCH, number, state);
+  });
 }
 
 PPUC::~PPUC() {
   m_pRS485Comm->Disconnect();
   delete m_pRS485Comm;
+  delete m_pCpuLeds;
 }
 
 void PPUC::SetLogMessageCallback(PPUC_LogMessageCallback callback,
@@ -1245,6 +1366,7 @@ bool IsBoardFlipperOutput(const YAML::Node& item,
 void ValidateBoardFlippers(const YAML::Node& config);
 void WarnAboutKicksWithoutLength(const YAML::Node& config);
 }  // namespace
+uint32_t ResolveSimpleTriggerSource(const std::string& source);
 
 void PPUC::LoadConfiguration(const char* configFile) {
   // Load config file. But options set via command line are preferred.
@@ -1353,6 +1475,93 @@ void PPUC::LoadConfiguration(const char* configFile) {
       }
     }
   }
+
+  ConfigureCpuLeds();
+}
+
+void PPUC::ConfigureCpuLeds() {
+  m_cpuLedStrips.clear();
+  ppuc::LedEffectScheduler scheduler;
+  const YAML::Node& stripes = m_ppucConfig["cpuLedStripes"];
+  if (HasSequenceItems(stripes)) {
+    for (const YAML::Node& stripe : stripes) {
+      PPUCCpuLedStrip strip;
+      strip.channel = static_cast<uint8_t>(stripe["port"].as<uint32_t>() -
+                                           kFirstCpuLedPort);
+      strip.ledType = ResolveLedTypeValue(stripe["ledType"].as<std::string>());
+      strip.brightness =
+          static_cast<uint8_t>(stripe["brightness"].as<uint32_t>());
+      strip.amount = static_cast<uint16_t>(stripe["amount"].as<uint32_t>());
+      std::map<uint32_t, uint8_t> segmentPositions;
+      if (HasSequenceItems(stripe["segments"])) {
+        for (const YAML::Node& segment : stripe["segments"]) {
+          segmentPositions[segment["number"].as<uint32_t>()] =
+              static_cast<uint8_t>(strip.segments.size());
+          strip.segments.push_back(
+              {static_cast<uint16_t>(segment["from"].as<uint32_t>()),
+               static_cast<uint16_t>(segment["to"].as<uint32_t>())});
+        }
+      } else {
+        segmentPositions[0] = 0;
+        strip.segments.push_back({0, static_cast<uint16_t>(strip.amount - 1)});
+      }
+
+      if (HasSequenceItems(stripe["effects"])) {
+        for (const YAML::Node& node : stripe["effects"]) {
+          const std::string context =
+              ConfigItemContext(node, "cpuLedStripes.effects");
+          ppuc::LedEffectScheduler::Effect effect;
+          effect.shown.channel = strip.channel;
+          effect.shown.segment =
+              segmentPositions[node["segment"].as<uint32_t>()];
+          effect.shown.mode =
+              static_cast<uint8_t>(ResolveLedEffectMode(node["effect"]));
+          effect.shown.speed =
+              static_cast<uint16_t>(node["speed"].as<uint32_t>());
+          effect.shown.options =
+              static_cast<uint8_t>(BuildWs2812FxOptions(node));
+          const std::array<uint32_t, 3> colors =
+              BuildLedEffectColors(node, context);
+          std::copy(colors.begin(), colors.end(), effect.shown.colors);
+          effect.durationMs = node["duration"].as<uint32_t>();
+          effect.priority = static_cast<int>(node["priority"].as<uint32_t>());
+          effect.mode = static_cast<int>(node["mode"].as<uint32_t>());
+          // On the way to a board -1 and -2 are 255 and 254, so these numbers
+          // mean the same.
+          const int repeat = node["repeat"].as<int16_t>();
+          effect.repeat = repeat == 255 ? -1 : (repeat == 254 ? -2 : repeat);
+          const size_t added = scheduler.AddEffect(effect);
+
+          // The same triggers, in the same order, as a board is sent.
+          if (node["name"]) {
+            const std::string name = node["name"].as<std::string>();
+            if (name.find_first_not_of(" \t\r\n") != std::string::npos) {
+              scheduler.AddTrigger(
+                  added, EVENT_SOURCE_EFFECT, HashNamedTriggerId(name.c_str()),
+                  static_cast<uint8_t>(
+                      node["value"] ? node["value"].as<uint32_t>() : 1u));
+            }
+          }
+          if (const YAML::Node trigger = node["simpleTrigger"]) {
+            scheduler.AddTrigger(
+                added,
+                static_cast<uint8_t>(ResolveSimpleTriggerSource(
+                    trigger["source"].as<std::string>())),
+                static_cast<uint16_t>(trigger["number"].as<uint32_t>()),
+                static_cast<uint8_t>(trigger["value"].as<uint32_t>()));
+          }
+        }
+      }
+      m_cpuLedStrips.push_back(std::move(strip));
+    }
+  }
+  m_pRS485Comm->SetHostLamps(scheduler.TriggerLamps());
+  m_pCpuLeds->Configure(std::move(scheduler));
+}
+
+void PPUC::SetCpuLedEffectCallback(
+    std::function<void(const PPUCCpuLedEffect&)> callback) {
+  m_pCpuLeds->SetCallback(std::move(callback));
 }
 
 bool PPUC::SetFastFlipEnabled(int coil, bool enabled) {
@@ -1977,6 +2186,8 @@ bool PPUC::Connect() {
   if (!m_pRS485Comm->Connect(m_serial.c_str())) {
     return false;
   }
+  // The boards forget what they showed too.
+  m_pCpuLeds->Reset();
 
   auto startupAttempt = [this]() -> bool {
     m_coils.clear();
@@ -2990,6 +3201,7 @@ void PPUC::SetCoilPowerScale(int number, uint8_t scale) {
 void PPUC::SetLampState(int number, int state) {
   uint16_t lampNo = number;
   uint8_t lampState = state == 0 ? 0 : 1;
+  m_pCpuLeds->HandleEvent(EVENT_SOURCE_LIGHT, lampNo, lampState);
   m_pRS485Comm->QueueEvent(new Event(EVENT_SOURCE_LIGHT, lampNo, lampState));
 }
 
@@ -3170,6 +3382,13 @@ void PPUC::SetSwitchRefreshIdleMs(uint32_t idleMs) {
 }
 
 void PPUC::TriggerEvent(uint8_t source, int number, int value) {
+  if (source == EVENT_SOURCE_EFFECT) {
+    m_pCpuLeds->HandleEvent(source, static_cast<uint16_t>(number),
+                            static_cast<uint8_t>(value));
+  } else if (source == EVENT_SOURCE_LIGHT) {
+    m_pCpuLeds->HandleEvent(source, static_cast<uint16_t>(number),
+                            value == 0 ? 0 : 1);
+  }
   m_pRS485Comm->QueueEvent(new Event(source, static_cast<uint16_t>(number),
                                      static_cast<uint8_t>(value)));
 }
