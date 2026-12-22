@@ -107,7 +107,13 @@ jobs:
           - os: ubuntu-latest
             platform: linux
             arch: x64
-          - os: ubuntu-latest
+          # A Raspberry Pi 4 or 5 with a 64-bit OS, on GitHub's native arm
+          # runners, as ppuc builds it. The job used to run Raspberry Pi OS
+          # under QEMU (pguyot/arm-runner-action), which broke when
+          # ubuntu-latest became 26.04: qemu-user-static is no package there.
+          # 22.04 for glibc 2.35, so the library runs on Raspberry Pi OS
+          # Bookworm (2.36); its GCC 11 builds libppuc's C++20.
+          - os: ubuntu-22.04-arm
             platform: linux
             arch: aarch64
     steps:
@@ -159,6 +165,11 @@ jobs:
             mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-pkg-config
+      - if: (matrix.platform == 'linux' && matrix.arch == 'aarch64')
+        name: Add the build tools (arm runner)
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install --no-install-recommends -y pkg-config cmake autoconf automake libtool
       - if: (matrix.platform == 'macos')
         name: Add autoconf and automake (mac runner)
         run: |
@@ -174,7 +185,7 @@ jobs:
             -DARCH=${{ matrix.arch }} \
             -B build
           cmake --build build -- -j$(nproc)
-      - if: (!(matrix.platform == 'linux' && matrix.arch == 'aarch64') && matrix.platform != 'win-mingw')
+      - if: (matrix.platform != 'win-mingw')
         name: Build libppuc-${{ matrix.platform }}-${{ matrix.arch }}
         run: |
           BUILD_TYPE=Release ./platforms/${{ matrix.platform }}/${{ matrix.arch }}/external.sh
@@ -185,22 +196,6 @@ jobs:
           fi
           cmake -DCMAKE_BUILD_TYPE=Release -DPLATFORM=${{ matrix.platform }} -DARCH=${{ matrix.arch }} -B build
           cmake --build build -- -j${NUM_PROCS}
-      - if: (matrix.platform == 'linux' && matrix.arch == 'aarch64')
-        name: Build libppuc-${{ matrix.platform }}-${{ matrix.arch }} (arm runner)
-        uses: pguyot/arm-runner-action@v2
-        with:
-          base_image: raspios_lite_arm64:latest
-          image_additional_mb: 4096
-          cpu: cortex-a53
-          cpu_info: cpuinfo/raspberrypi_zero2_w_arm64
-          bind_mount_repository: true
-          commands: |
-            apt-get update -y --allow-releaseinfo-change
-            apt-get install --no-install-recommends -y pkg-config cmake autoconf automake libtool
-            BUILD_TYPE=Release ./platforms/${{ matrix.platform }}/${{ matrix.arch }}/external.sh
-            NUM_PROCS=$(nproc)
-            cmake -DCMAKE_BUILD_TYPE=Release -DPLATFORM=${{ matrix.platform }} -DARCH=${{ matrix.arch }} -B build
-            cmake --build build -- -j${NUM_PROCS}
       - name: Prepare artifacts
         id: artifacts
         run: |
