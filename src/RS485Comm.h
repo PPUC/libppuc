@@ -428,7 +428,8 @@ class RS485Comm {
 
   bool m_debug = false;
   bool m_debugErrors = false;
-  bool m_runtimeEnabled = true;
+  // Set by the host, read by the run thread.
+  std::atomic<bool> m_runtimeEnabled{true};
   uint8_t m_coilHoldFrameCount = 3;
   uint8_t m_sequence = 0;
   uint8_t m_epoch = 1;
