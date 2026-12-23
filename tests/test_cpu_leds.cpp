@@ -436,12 +436,8 @@ const char* const kSharedEffects = R"YAML(
       - {segment: 2, name: Attract, colors: ['004400'], duration: 0, effect: static, reverse: 0, speed: 1000, mode: 1, priority: 9, repeat: -1}
       - {segment: 2, name: Value, value: 2, colors: ['000044'], duration: 300, effect: static, reverse: 0, speed: 1000, mode: 0, priority: 1, repeat: 2}
       - {segment: 2, simpleTrigger: {source: switch, number: 30, value: 0}, colors: ['440044'], duration: 0, effect: static, reverse: 0, speed: 1000, mode: 0, priority: 0, repeat: -1}
-)YAML";
-
-// Only for the PPUC/CPU: a switch of board 2. On board 1 it starts nothing in
-// io-boards 0.5.13, though it should: the event from the other board's frame is
-// marked localFast, and core 1, which runs the effects, skips those.
-const char* const kOtherBoard = R"YAML(      - {segment: 2, simpleTrigger: {source: switch, number: 31, value: 1}, colors: ['550000'], duration: 200, effect: static, reverse: 0, speed: 1000, mode: 0, priority: 9, repeat: 0}
+      # a switch of board 2, which a board hears of since io-boards 0.5.14
+      - {segment: 2, simpleTrigger: {source: switch, number: 31, value: 1}, colors: ['550000'], duration: 200, effect: static, reverse: 0, speed: 1000, mode: 0, priority: 9, repeat: 0}
 )YAML";
 
 std::string SideBySideYaml(const std::string& port) {
@@ -485,8 +481,7 @@ ledStripes:
     ledType: GRB
     brightness: 255
     amount: 12
-)YAML" + (kSharedEffects + 1) +
-         kOtherBoard;
+)YAML" + (kSharedEffects + 1);
 }
 
 // What brightness 255 leaves of a color on an IO board's string: WS2812FX
@@ -648,7 +643,6 @@ TEST_CASE("simulator: the PPUC/CPU starts the effects an IO board starts") {
   CHECK(cpu[1].size() == 1);
   REQUIRE(cpu[2].size() == 9);
   CHECK(cpu[2][7].color == "540000");  // the other board's switch
-  cpu[2].resize(7);
   for (int segment = 0; segment < 3; ++segment) {
     INFO("segment " << segment << "\nIO board:\n" << Text(board[segment])
                     << "PPUC/CPU:\n" << Text(cpu[segment]));
