@@ -1,0 +1,70 @@
+#pragma once
+
+#include "io-boards/PPUCPlatforms.h"
+
+#include <cstdint>
+#include <string>
+
+// The hardware families PinMAME emulates, by their name in io-boards.yaml.
+//
+// The boards are told the number and do nothing with it; ppuc asks for it
+// where a family differs (general illumination, coin door buttons). So a
+// family of PinMAME's needs no firmware: those io-boards' PPUCPlatforms.h does
+// not name are numbered here.
+
+#ifndef PLATFORM_STERN
+#define PLATFORM_STERN 36
+#endif
+#ifndef PLATFORM_BALLY6803
+#define PLATFORM_BALLY6803 37
+#endif
+#ifndef PLATFORM_SPIKE1
+#define PLATFORM_SPIKE1 52
+#endif
+#ifndef PLATFORM_GTS1
+#define PLATFORM_GTS1 60
+#endif
+#ifndef PLATFORM_GTS80
+#define PLATFORM_GTS80 61
+#endif
+#ifndef PLATFORM_GTS3
+#define PLATFORM_GTS3 62
+#endif
+
+namespace ppuc {
+
+struct PlatformName {
+  const char* name;
+  uint8_t platform;
+};
+
+inline constexpr PlatformName kPlatformNames[] = {
+    {"WPC", PLATFORM_WPC},
+    {"DE", PLATFORM_DATA_EAST},
+    {"SYS3", PLATFORM_SYS3},
+    {"SYS4", PLATFORM_SYS4},
+    {"SYS6", PLATFORM_SYS6},
+    {"SYS7", PLATFORM_SYS7},
+    {"SYS11", PLATFORM_SYS11},
+    {"BALLY35", PLATFORM_BALLY35},
+    {"BALLY6803", PLATFORM_BALLY6803},
+    {"STERN", PLATFORM_STERN},
+    {"WHITESTAR", PLATFORM_WHITESTAR},
+    {"SAM", PLATFORM_SAM},
+    {"SPIKE1", PLATFORM_SPIKE1},
+    {"GTS1", PLATFORM_GTS1},
+    {"GTS80", PLATFORM_GTS80},
+    {"GTS3", PLATFORM_GTS3},
+    {"CAPCOM", PLATFORM_CAPCOM},
+};
+
+// Unknown names behave as a System 11: features like the always-on GI of
+// everything but WPC must not silently disappear.
+inline uint8_t PlatformFromName(const std::string& name) {
+  for (const PlatformName& known : kPlatformNames) {
+    if (name == known.name) return known.platform;
+  }
+  return PLATFORM_SYS11;
+}
+
+}  // namespace ppuc

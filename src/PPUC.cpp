@@ -17,7 +17,9 @@
 #include "Adafruit_NeoPixel.h"
 #include "CpuLeds.h"
 #include "LedEffects.h"
+#include "Platforms.h"
 #include "RS485Comm.h"
+#include "SwitchNumbers.h"
 #include "io-boards/PPUCBoardTypes.h"
 #include "io-boards/PPUCProtocolV2.h"
 #include "io-boards/Event.h"
@@ -973,6 +975,79 @@ void ValidateBoardHardware(const YAML::Node& config) {
   }
 }
 
+// PinMAME's cabinet switch numbers, 0 and below, to the bus's
+// (SwitchNumbers.h). `zeroIsNone`: where a switch is named rather than
+// declared, 0 says that there is none and stays.
+void FoldSwitchNumber(YAML::Node node, bool zeroIsNone) {
+  if (!node || !node.IsScalar()) {
+    return;
+  }
+  int number = 0;
+  if (!YAML::convert<int>::decode(node, number) ||
+      !ppuc::IsPinmameCabinetSwitch(number) || (number == 0 && zeroIsNone)) {
+    return;  // the validation reports what is no number
+  }
+  node = std::to_string(ppuc::FromPinmameSwitch(number));
+}
+
+void FoldSwitchNumbers(const YAML::Node& config) {
+  if (!config.IsMap()) {
+    return;
+  }
+  const auto each = [](const YAML::Node& list, const auto& visit) {
+    if (HasSequenceItems(list)) {
+      for (YAML::Node item : list) {
+        visit(item);
+      }
+    }
+  };
+  const auto declared = [](const YAML::Node& item) {
+    if (item.IsMap()) {
+      FoldSwitchNumber(item["number"], false);
+    }
+  };
+  const auto named = [](const YAML::Node& item) {
+    FoldSwitchNumber(item, true);
+  };
+  const auto effects = [&](const YAML::Node& item) {
+    if (!item.IsMap()) {
+      return;
+    }
+    each(item["effects"], [&](const YAML::Node& effect) {
+      if (!effect.IsMap() || !effect["simpleTrigger"] ||
+          !effect["simpleTrigger"].IsMap()) {
+        return;
+      }
+      const YAML::Node trigger = effect["simpleTrigger"];
+      if (OptionalStringField(trigger, "source") == "switch") {
+        named(trigger["number"]);
+      }
+    });
+  };
+
+  each(config["switches"], declared);
+  if (config["switchMatrix"] && config["switchMatrix"].IsMap()) {
+    each(config["switchMatrix"]["switches"], declared);
+  }
+  named(config["coinDoorClosedSwitch"]);
+  each(config["pwmOutput"], [&](const YAML::Node& output) {
+    if (output.IsMap()) {
+      named(output["fastFlipSwitch"]);
+      each(output["stopSwitches"], named);
+      effects(output);
+    }
+  });
+  each(config["ledStripes"], effects);
+  each(config["cpuLedStripes"], effects);
+  if (config["switchGroups"] && config["switchGroups"].IsMap()) {
+    for (const auto& group : config["switchGroups"]) {
+      if (group.second.IsMap()) {
+        each(group.second["switches"], named);
+      }
+    }
+  }
+}
+
 void ValidatePpucConfiguration(const YAML::Node& config) {
   ValidateRequiredMap(config, "root");
   ValidateRequiredField<bool>(config, "root", "debug");
@@ -1372,6 +1447,7 @@ void PPUC::LoadConfiguration(const char* configFile) {
   // Load config file. But options set via command line are preferred.
   try {
     m_ppucConfig = YAML::LoadFile(configFile);
+    FoldSwitchNumbers(m_ppucConfig);
     ValidatePpucConfiguration(m_ppucConfig);
     WarnAboutUnprotectedSolenoids(m_ppucConfig);
     ValidateBoardFlippers(m_ppucConfig);
@@ -1395,34 +1471,7 @@ void PPUC::LoadConfiguration(const char* configFile) {
   m_serial = c_serial;
   std::string c_platform = ReadRequiredYamlField<std::string>(
       m_ppucConfig, "platform", rootContext);
-  m_platform = PLATFORM_WPC;
-  if (strcmp(c_platform.c_str(), "WPC") == 0) {
-    m_platform = PLATFORM_WPC;
-  } else if (strcmp(c_platform.c_str(), "DE") == 0) {
-    m_platform = PLATFORM_DATA_EAST;
-  } else if (strcmp(c_platform.c_str(), "SYS3") == 0) {
-    m_platform = PLATFORM_SYS3;
-  } else if (strcmp(c_platform.c_str(), "SYS4") == 0) {
-    m_platform = PLATFORM_SYS4;
-  } else if (strcmp(c_platform.c_str(), "SYS6") == 0) {
-    m_platform = PLATFORM_SYS6;
-  } else if (strcmp(c_platform.c_str(), "SYS7") == 0) {
-    m_platform = PLATFORM_SYS7;
-  } else if (strcmp(c_platform.c_str(), "SYS11") == 0) {
-    m_platform = PLATFORM_SYS11;
-  } else if (strcmp(c_platform.c_str(), "BALLY35") == 0) {
-    m_platform = PLATFORM_BALLY35;
-  } else if (strcmp(c_platform.c_str(), "WHITESTAR") == 0) {
-    m_platform = PLATFORM_WHITESTAR;
-  } else if (strcmp(c_platform.c_str(), "SAM") == 0) {
-    m_platform = PLATFORM_SAM;
-  } else if (strcmp(c_platform.c_str(), "CAPCOM") == 0) {
-    m_platform = PLATFORM_CAPCOM;
-  } else {
-    // Default unknown platforms to non-WPC behavior so features like
-    // always-on GI do not silently disappear on older systems.
-    m_platform = PLATFORM_SYS11;
-  }
+  m_platform = ppuc::PlatformFromName(c_platform);
 
   for (auto& colors : m_configuredGiColors) {
     colors.clear();
