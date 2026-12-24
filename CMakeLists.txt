@@ -118,6 +118,7 @@ set(PPUC_SOURCES
    src/FastFlips.h
    src/GiPrograms.h
    src/LampColors.h
+   src/LampNumbers.h
    src/LedEffects.h
    src/OutputPacing.h
    src/VirtualSwitches.h
@@ -242,6 +243,7 @@ if(BUILD_TESTS)
       tests/test_protocol_conformance.cpp
       tests/test_gi_programs.cpp
       tests/test_lamp_colors.cpp
+      tests/test_lamp_numbers.cpp
       tests/test_fast_flips.cpp
       tests/test_virtual_switches.cpp
       tests/test_led_effects.cpp

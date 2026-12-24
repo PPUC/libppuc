@@ -40,11 +40,11 @@ struct PPUCCoil {
   uint8_t board;
   uint8_t port;
   uint8_t type;
-  uint8_t number;
+  uint16_t number;  // above 255 only for a lamp on an output
   bool ballSearch;
   std::string description;
 
-  PPUCCoil(uint8_t b, uint8_t p, uint8_t t, uint8_t n, const std::string& d,
+  PPUCCoil(uint8_t b, uint8_t p, uint8_t t, uint16_t n, const std::string& d,
            bool bs = false)
   : board(b), port(p), type(t), number(n), ballSearch(bs), description(d) {}
 };
@@ -53,11 +53,11 @@ struct PPUCLamp {
   uint8_t board;
   uint8_t port;
   uint8_t type;
-  uint8_t number;
+  uint16_t number;  // PinMAME's, above 255 on a SAM with LED boards
   std::string description;
   uint32_t color;
 
-  PPUCLamp(uint8_t b, uint8_t p, uint8_t t, uint8_t n, const std::string& d, uint32_t c)
+  PPUCLamp(uint8_t b, uint8_t p, uint8_t t, uint16_t n, const std::string& d, uint32_t c)
   : board(b), port(p), type(t), number(n), description(d), color(c) {}
 };
 

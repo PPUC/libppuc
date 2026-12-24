@@ -2416,7 +2416,8 @@ bool RS485Comm::SendMappingFrames(uint32_t spacingUs) {
     }
   }
   for (uint16_t i = 0; i < m_lampIndexToNumber.size(); ++i) {
-    if (!SendMappingFrame(ppuc::v2::kDomainLamp, i, m_lampIndexToNumber[i],
+    if (!SendMappingFrame(ppuc::v2::kDomainLamp, i,
+                          LampNumberOnBus(m_lampIndexToNumber[i]),
                           spacingUs)) {
       return false;
     }
@@ -2895,9 +2896,11 @@ void RS485Comm::SendDueLampColor() {
     }
     m_lampColorsDue = m_lampColors.AnyDue();
   }
+  ppuc::v2::LampColor onBus = color;
+  onBus.lamp = LampNumberOnBus(color.lamp);
   uint8_t frame[ppuc::v2::kLampColorFrameBytes];
   ppuc::v2::BuildLampColorFrame(frame, ppuc::v2::kNoBoard, m_sequence++,
-                                m_epoch, color);
+                                m_epoch, onBus);
   if (m_debug) {
     if (color.configured) {
       DebugPrintf("lamp color lamp=%u configured",

@@ -27,6 +27,7 @@
 #include "VirtualSwitches.h"
 #include "GiPrograms.h"
 #include "LampColors.h"
+#include "LampNumbers.h"
 #include "io-boards/Event.h"
 #include "BusTransport.h"
 
@@ -288,6 +289,15 @@ class RS485Comm {
   void SetSwitchObserver(std::function<void(uint16_t, uint8_t)> observer) {
     m_switchObserver = std::move(observer);
   }
+  // What the boards call each lamp. Everything on this side of the bus keeps
+  // PinMAME's number; mapping and lamp color frames carry the board's.
+  void SetLampNumbers(const ppuc::LampNumbers& numbers) {
+    m_lampNumbers = numbers;
+  }
+  uint16_t LampNumberOnBus(uint16_t number) const {
+    return m_lampNumbers.OnBus(number);
+  }
+
   // Lamps the host itself uses. No board has to have them, so they are not
   // reported as unmapped.
   void SetHostLamps(std::set<uint16_t> lamps) {
@@ -446,6 +456,7 @@ class RS485Comm {
   ppuc::v2::RuntimeConfig m_runtimeConfig;
   std::vector<uint16_t> m_coilIndexToNumber;
   std::vector<uint16_t> m_lampIndexToNumber;
+  ppuc::LampNumbers m_lampNumbers;
   std::vector<uint16_t> m_switchIndexToNumber;
   std::unordered_map<uint16_t, uint16_t> m_coilNumberToIndex;
   std::unordered_map<uint16_t, uint16_t> m_lampNumberToIndex;

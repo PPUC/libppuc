@@ -197,7 +197,9 @@ class PPUCAPI PPUC {
   // firmware 0.5.11 on every board.
   //
   // False when the lamp has no LED in ledStripes, or the boards' firmware does
-  // not know the command (logged once); the lamp keeps its color then.
+  // not know the command (logged once); the lamp keeps its color then. An LED
+  // that follows three lamps (red, green, blue) has no color to set: the three
+  // are its color. It does not count here.
   bool SetLampColor(int lamp, uint32_t rgb);
   // The lamp's LEDs back to their configured color.
   bool ResetLampColor(int lamp);
@@ -308,6 +310,9 @@ class PPUCAPI PPUC {
   bool m_giProgramsRefusedLogged = false;
   std::map<uint16_t, std::set<uint32_t>> m_configuredLampColors;
   bool m_lampColorsRefusedLogged = false;
+  // Boards with LEDs that follow three lamps, which older firmware leaves dark.
+  std::set<uint8_t> m_rgbLampBoards;
+  std::set<uint8_t> m_rgbLampsRefusedLogged;
   std::unordered_map<std::string, std::vector<uint16_t>> m_switchGroups;
 
   bool m_debug = false;

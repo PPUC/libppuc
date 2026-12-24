@@ -186,6 +186,15 @@ Optional metadata parsed and exposed here:
   `column * rows + row`. A `pwmOutput` of type `lamp` on that board is a lamp
   wired to a single output and may not sit on a line the matrix uses; the board
   has no PWM, so `power` is ignored and no other output type is accepted.
+- `ledStripes[].lamps`: an LED follows one lamp (`number`, `color`) or three
+  (`red`, `green`, `blue`, all required, no `number` or `color` beside them).
+  Three lamps are sent as `LED_TYPE_RGB_LAMPS`, packed into the one
+  `CONFIG_TOPIC_NUMBER` value; the board lights each channel from its own
+  lamp's bit in the output frame. Such an LED may have no other lamp, flasher
+  or GI string. Needs io-boards firmware 0.5.16: an older one leaves the LED
+  dark, and `QueryBoardVersions()` says so once per board. `GetLamps()` lists
+  the three lamps singly for the lamp tests; `SetLampColor()` does not reach
+  them.
 - `switchGroups` → named groups exposed to the Lua rules engine. The group
   `buttons` is built in from `button: true` switches and cannot be overridden.
 
@@ -267,6 +276,13 @@ a firmware transfer on the simulator.
 - Callers set lamps/coils by logical number; `QueueEvent()` converts them into
   bitmap bits. Numbers absent from the derived mapping are **silently ignored** —
   a known sharp edge.
+- **Lamp numbers above 255** (PinMAME's for LED boards beside the matrix) do
+  not fit the byte the boards keep. `src/LampNumbers.h` gives them free
+  numbers for the bus: mapping frames, LED, matrix and output configs, effect
+  triggers and `kAdminLampColor` carry those; everything the host sees keeps
+  the configured number. Numbers up to 255 are never moved. More than 256
+  lamps in one game are a configuration error. Debug output names the moved
+  ones. Covered by `tests/test_lamp_numbers.cpp` and `tests/test_simulator.cpp`.
 - Dense wire mappings do not need to preserve the highest logical number. 64
   coil slots are considered sufficient even when logical coil numbers are larger
   or sparse.

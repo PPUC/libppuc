@@ -37,6 +37,9 @@ constexpr uint32_t kFastFlipFirmwareOrdinal = (0u << 16) | (5u << 8) | 10u;
 // The first that knows kAdminLampColor. An older board resyncs its parser on
 // it, like on a GI program.
 constexpr uint32_t kLampColorFirmwareOrdinal = (0u << 16) | (5u << 8) | 11u;
+// The first that knows LED_TYPE_RGB_LAMPS. An older board ignores such an LED,
+// which stays dark.
+constexpr uint32_t kRgbLampsFirmwareOrdinal = (0u << 16) | (5u << 8) | 16u;
 
 std::string FormatYamlLocation(const YAML::Mark& mark) {
   if (mark.is_null()) {
@@ -461,20 +464,93 @@ void ValidateOptionalItems(const YAML::Node& parent, const char* field,
   }
 }
 
+// An LED that follows three lamps, one for each of its colors. What makes it
+// one is any of the three keys, so that a forgotten one is reported.
+bool FollowsThreeLamps(const YAML::Node& led) {
+  return led["red"] || led["green"] || led["blue"];
+}
+
+struct RgbLamps {
+  uint32_t red, green, blue;
+};
+
+RgbLamps ReadRgbLamps(const YAML::Node& led) {
+  return {led["red"].as<uint32_t>(), led["green"].as<uint32_t>(),
+          led["blue"].as<uint32_t>()};
+}
+
+// The LEDs that light with a lamp of their own.
+void ValidateLedConfigItem(const YAML::Node& item,
+                           const std::string& itemPath) {
+  ValidateRequiredField<std::string>(item, itemPath, "description");
+  ValidateRequiredField<uint32_t>(item, itemPath, "number");
+  ValidateRequiredField<uint32_t>(item, itemPath, "ledNumber");
+  ParseRequiredHexColorField(item, "color", ConfigItemContext(item, itemPath));
+}
+
+void ValidateRgbLampsItem(const YAML::Node& item, const std::string& itemPath) {
+  const std::string context = ConfigItemContext(item, itemPath);
+  ValidateRequiredField<std::string>(item, itemPath, "description");
+  ValidateRequiredField<uint32_t>(item, itemPath, "ledNumber");
+  ValidateRequiredField<uint32_t>(item, itemPath, "red");
+  ValidateRequiredField<uint32_t>(item, itemPath, "green");
+  ValidateRequiredField<uint32_t>(item, itemPath, "blue");
+  const RgbLamps lamps = ReadRgbLamps(item);
+  if (lamps.red == 0 || lamps.green == 0 || lamps.blue == 0) {
+    throw std::runtime_error("invalid YAML configuration: " + context +
+                             ": lamp number 0 is not a lamp");
+  }
+  // Both would be dropped without a word.
+  if (item["number"]) {
+    throw std::runtime_error("invalid YAML configuration: " + context +
+                             " has 'number' beside red, green and blue: an LED "
+                             "follows one lamp or three");
+  }
+  if (item["color"]) {
+    throw std::runtime_error("invalid YAML configuration: " + context +
+                             " has 'color' beside red, green and blue: its "
+                             "three lamps are its color");
+  }
+}
+
 void ValidateLedConfigBlock(const YAML::Node& ledStripe, const char* field,
                             const std::string& ledStripePath) {
-  ValidateOptionalItems(ledStripe, field, ledStripePath,
-                        [](const YAML::Node& item,
-                           const std::string& itemPath) {
-                          ValidateRequiredField<std::string>(
-                              item, itemPath, "description");
-                          ValidateRequiredField<uint32_t>(
-                              item, itemPath, "number");
-                          ValidateRequiredField<uint32_t>(
-                              item, itemPath, "ledNumber");
-                          ParseRequiredHexColorField(
-                              item, "color", ConfigItemContext(item, itemPath));
-                        });
+  ValidateOptionalItems(ledStripe, field, ledStripePath, ValidateLedConfigItem);
+}
+
+// The lamps of a string: LEDs with a lamp of their own, and LEDs that follow
+// three. The board mixes such an LED itself, so nothing else may light it.
+void ValidateLedLamps(const YAML::Node& ledStripe,
+                      const std::string& ledStripePath) {
+  std::map<uint32_t, std::string> rgbLeds;
+  ValidateOptionalItems(
+      ledStripe, "lamps", ledStripePath,
+      [&rgbLeds](const YAML::Node& item, const std::string& itemPath) {
+        if (!FollowsThreeLamps(item)) {
+          ValidateLedConfigItem(item, itemPath);
+          return;
+        }
+        ValidateRgbLampsItem(item, itemPath);
+        rgbLeds.emplace(item["ledNumber"].as<uint32_t>(), itemPath);
+      });
+  if (rgbLeds.empty()) {
+    return;
+  }
+  for (const char* field : {"lamps", "flashers", "gi"}) {
+    ValidateOptionalItems(
+        ledStripe, field, ledStripePath,
+        [&rgbLeds](const YAML::Node& item, const std::string& itemPath) {
+          const uint32_t led = item["ledNumber"].as<uint32_t>();
+          const auto rgb = rgbLeds.find(led);
+          if (rgb != rgbLeds.end() && rgb->second != itemPath) {
+            throw std::runtime_error(
+                "invalid YAML configuration: " +
+                ConfigItemContext(item, itemPath) + " lights LED " +
+                std::to_string(led) + ", which follows three lamps (" +
+                rgb->second + ")");
+          }
+        });
+  }
 }
 
 void ValidateNamedEffectTriggerFields(const YAML::Node& effect,
@@ -975,6 +1051,66 @@ void ValidateBoardHardware(const YAML::Node& config) {
   }
 }
 
+// The lamps of a game, all boards included, and their numbers on the bus.
+// Throws when there are more than the output frame has room for.
+ppuc::LampNumbers AssignLampNumbers(const YAML::Node& config) {
+  std::set<uint16_t> strings;
+  std::set<uint16_t> drivers;
+  const auto add = [](std::set<uint16_t>& lamps, const YAML::Node& item,
+                      const char* field) {
+    const uint32_t number = item[field].as<uint32_t>();
+    if (number > 0xFFFF) {
+      throw std::runtime_error("invalid YAML configuration: lamp number " +
+                               std::to_string(number) + " is above 65535 at " +
+                               FormatYamlLocation(item[field].Mark()));
+    }
+    lamps.insert(static_cast<uint16_t>(number));
+  };
+  if (HasSequenceItems(config["ledStripes"])) {
+    for (const YAML::Node& stripe : config["ledStripes"]) {
+      if (!HasSequenceItems(stripe["lamps"])) {
+        continue;
+      }
+      for (const YAML::Node& led : stripe["lamps"]) {
+        if (FollowsThreeLamps(led)) {
+          for (const char* channel : {"red", "green", "blue"}) {
+            add(strings, led, channel);
+          }
+        } else {
+          add(strings, led, "number");
+        }
+      }
+    }
+  }
+  if (config["lampMatrix"] && HasSequenceItems(config["lampMatrix"]["lamps"])) {
+    for (const YAML::Node& lamp : config["lampMatrix"]["lamps"]) {
+      add(drivers, lamp, "number");
+    }
+  }
+  if (HasSequenceItems(config["pwmOutput"])) {
+    for (const YAML::Node& output : config["pwmOutput"]) {
+      if (output["type"].as<std::string>() == "lamp") {
+        add(drivers, output, "number");
+      }
+    }
+  }
+
+  ppuc::LampNumbers numbers;
+  if (!numbers.Assign(strings, drivers)) {
+    std::set<uint16_t> all = strings;
+    all.insert(drivers.begin(), drivers.end());
+    throw std::runtime_error(
+        "invalid YAML configuration: the game uses " +
+        std::to_string(all.size()) + " lamps, the bus has room for " +
+        std::to_string(ppuc::LampNumbers::kMaxLamps) +
+        (all.size() > ppuc::LampNumbers::kMaxLamps
+             ? std::string()
+             : std::string(", and the last free number is not for a lamp "
+                           "matrix or an output")));
+  }
+  return numbers;
+}
+
 // PinMAME's cabinet switch numbers, 0 and below, to the bus's
 // (SwitchNumbers.h). `zeroIsNone`: where a switch is named rather than
 // declared, 0 says that there is none and stays.
@@ -1107,7 +1243,7 @@ void ValidatePpucConfiguration(const YAML::Node& config) {
         [](const YAML::Node& item, const std::string& itemPath) {
           ValidateRequiredField<std::string>(item, itemPath, "description");
           ValidateRequiredField<uint8_t>(item, itemPath, "port");
-          ValidateRequiredField<uint8_t>(item, itemPath, "number");
+          ValidateRequiredField<uint16_t>(item, itemPath, "number");
         });
   }
 
@@ -1298,14 +1434,16 @@ void ValidatePpucConfiguration(const YAML::Node& config) {
 
                           ValidateLedSegmentsAndEffects(item, itemPath);
 
-                          ValidateLedConfigBlock(item, "lamps", itemPath);
                           ValidateLedConfigBlock(item, "flashers", itemPath);
                           ValidateLedConfigBlock(item, "gi", itemPath);
+                          ValidateLedLamps(item, itemPath);
                         });
 
   ValidateCpuLedStripes(config);
 
   ValidateBoardHardware(config);
+
+  AssignLampNumbers(config);
 }
 
 std::unordered_map<std::string, std::vector<uint16_t>> ParseSwitchGroups(
@@ -1477,6 +1615,7 @@ void PPUC::LoadConfiguration(const char* configFile) {
     colors.clear();
   }
   m_configuredLampColors.clear();
+  m_rgbLampBoards.clear();
   if (HasSequenceItems(m_ppucConfig["ledStripes"])) {
     for (const YAML::Node& stripe : m_ppucConfig["ledStripes"]) {
       if (HasSequenceItems(stripe["gi"])) {
@@ -1493,8 +1632,12 @@ void PPUC::LoadConfiguration(const char* configFile) {
       // The lamps an RGB insert's color can be set for (SetLampColor).
       if (HasSequenceItems(stripe["lamps"])) {
         for (const YAML::Node& led : stripe["lamps"]) {
+          if (FollowsThreeLamps(led)) {
+            m_rgbLampBoards.insert(stripe["board"].as<uint8_t>());
+            continue;
+          }
           const uint32_t number = led["number"].as<uint32_t>();
-          if (number >= 1 && number <= 0xFF) {
+          if (number >= 1 && number <= 0xFFFF) {
             m_configuredLampColors[static_cast<uint16_t>(number)].insert(
                 ParseRequiredHexColorField(
                     led, "color", ConfigItemContext(led, "ledStripes.lamps")) &
@@ -1504,6 +1647,8 @@ void PPUC::LoadConfiguration(const char* configFile) {
       }
     }
   }
+
+  m_pRS485Comm->SetLampNumbers(AssignLampNumbers(m_ppucConfig));
 
   m_boardFlipperCoils.clear();
   if (BoardFlippersRequested(m_ppucConfig)) {
@@ -2143,7 +2288,10 @@ void SendSimpleEffectTriggerConfig(RS485Comm* comm, const YAML::Node& effectNode
   const YAML::Node trigger = effectNode["simpleTrigger"];
   const uint32_t source =
       ResolveSimpleTriggerSource(trigger["source"].as<std::string>());
-  const uint32_t number = trigger["number"].as<uint32_t>();
+  uint32_t number = trigger["number"].as<uint32_t>();
+  if (source == EVENT_SOURCE_LIGHT && number <= 0xFFFF) {
+    number = comm->LampNumberOnBus(static_cast<uint16_t>(number));
+  }
   const uint32_t value = trigger["value"].as<uint32_t>();
   if (value > 1) {
     throw std::runtime_error("invalid YAML configuration: " + context +
@@ -2187,12 +2335,41 @@ void PPUC::SendLedConfigBlock(const YAML::Node& items, uint32_t type,
         printf("Description: %s\n", description.c_str());
       }
 
-      const uint32_t number =
-          ReadRequiredYamlField<uint32_t>(n_item, "number", context);
       const uint32_t ledNumber =
           ReadRequiredYamlField<uint32_t>(n_item, "ledNumber", context);
-      const uint32_t color =
-          ParseRequiredHexColorField(n_item, "color", context);
+      const auto onBus = [this](uint32_t lamp) {
+        return m_pRS485Comm->LampNumberOnBus(static_cast<uint16_t>(lamp));
+      };
+
+      uint32_t sentType = type;
+      uint32_t number = 0;
+      uint32_t color = 0xFFFFFF;
+      if (type == LED_TYPE_LAMP && FollowsThreeLamps(n_item)) {
+        const RgbLamps lamps = ReadRgbLamps(n_item);
+        sentType = LED_TYPE_RGB_LAMPS;
+        number = RgbLampsPack(static_cast<uint8_t>(onBus(lamps.red)),
+                              static_cast<uint8_t>(onBus(lamps.green)),
+                              static_cast<uint8_t>(onBus(lamps.blue)));
+        // Three lamps to whoever lists or tests them, each in its color.
+        m_lamps.push_back(PPUCLamp(board, port, (uint8_t)type,
+                                   static_cast<uint16_t>(lamps.red),
+                                   description + " (red)", 0xFF0000));
+        m_lamps.push_back(PPUCLamp(board, port, (uint8_t)type,
+                                   static_cast<uint16_t>(lamps.green),
+                                   description + " (green)", 0x00FF00));
+        m_lamps.push_back(PPUCLamp(board, port, (uint8_t)type,
+                                   static_cast<uint16_t>(lamps.blue),
+                                   description + " (blue)", 0x0000FF));
+      } else {
+        number = ReadRequiredYamlField<uint32_t>(n_item, "number", context);
+        color = ParseRequiredHexColorField(n_item, "color", context);
+        m_lamps.push_back(PPUCLamp(board, port, (uint8_t)type,
+                                   static_cast<uint16_t>(number), description,
+                                   color));
+        if (type == LED_TYPE_LAMP) {
+          number = onBus(number);
+        }
+      }
 
       uint8_t index = 0;
       m_pRS485Comm->SendConfigEvent(
@@ -2200,7 +2377,7 @@ void PPUC::SendLedConfigBlock(const YAML::Node& items, uint32_t type,
                           (uint8_t)CONFIG_TOPIC_PORT, port));
       m_pRS485Comm->SendConfigEvent(
           new ConfigEvent(board, (uint8_t)CONFIG_TOPIC_LAMPS, index++,
-                          (uint8_t)CONFIG_TOPIC_TYPE, type));
+                          (uint8_t)CONFIG_TOPIC_TYPE, sentType));
       m_pRS485Comm->SendConfigEvent(new ConfigEvent(
           board, (uint8_t)CONFIG_TOPIC_LAMPS, index++,
           (uint8_t)CONFIG_TOPIC_NUMBER, number));
@@ -2211,10 +2388,6 @@ void PPUC::SendLedConfigBlock(const YAML::Node& items, uint32_t type,
       m_pRS485Comm->SendConfigEvent(
           new ConfigEvent(board, (uint8_t)CONFIG_TOPIC_LAMPS, index++,
                           (uint8_t)CONFIG_TOPIC_COLOR, color));
-
-      m_lamps.push_back(
-          PPUCLamp(board, port, (uint8_t)type, static_cast<uint8_t>(number),
-                   description, color));
     }
   }
 }
@@ -2444,7 +2617,14 @@ bool PPUC::Connect() {
         const YAML::Node& lamps = n_ledStripe["lamps"];
         if (HasSequenceItems(lamps)) {
           for (YAML::Node n_lamp : lamps) {
-            lampNumbers.insert(n_lamp["number"].as<uint16_t>());
+            if (FollowsThreeLamps(n_lamp)) {
+              const RgbLamps rgb = ReadRgbLamps(n_lamp);
+              for (uint32_t lamp : {rgb.red, rgb.green, rgb.blue}) {
+                lampNumbers.insert(static_cast<uint16_t>(lamp));
+              }
+            } else {
+              lampNumbers.insert(n_lamp["number"].as<uint16_t>());
+            }
           }
         }
         const YAML::Node& flashers = n_ledStripe["flashers"];
@@ -2477,6 +2657,15 @@ bool PPUC::Connect() {
     coilMapping.resize(runtimeConfig.coilBits);
     lampMapping.resize(runtimeConfig.lampBits);
     switchMapping.resize(runtimeConfig.switchBits);
+    if (m_debug) {
+      for (const uint16_t lamp : lampMapping) {
+        const uint16_t onBus = m_pRS485Comm->LampNumberOnBus(lamp);
+        if (onBus != lamp) {
+          printf("PPUC: lamp %u is %u on the bus\n", (unsigned)lamp,
+                 (unsigned)onBus);
+        }
+      }
+    }
     m_pRS485Comm->SetMappings(coilMapping, lampMapping, switchMapping);
     m_pRS485Comm->SetRuntimeConfig(runtimeConfig);
     m_pRS485Comm->SetConfiguredBoards(configuredBoards);
@@ -2623,7 +2812,10 @@ bool PPUC::Connect() {
         m_pRS485Comm->SendConfigEvent(new ConfigEvent(
             n_pwmOutput["board"].as<uint8_t>(), (uint8_t)CONFIG_TOPIC_PWM,
             index++, (uint8_t)CONFIG_TOPIC_NUMBER,
-            n_pwmOutput["number"].as<uint32_t>()));
+            n_pwmOutput["type"].as<std::string>() == "lamp"
+                ? m_pRS485Comm->LampNumberOnBus(
+                      n_pwmOutput["number"].as<uint16_t>())
+                : n_pwmOutput["number"].as<uint32_t>()));
         m_pRS485Comm->SendConfigEvent(new ConfigEvent(
             n_pwmOutput["board"].as<uint8_t>(), (uint8_t)CONFIG_TOPIC_PWM,
             index++, (uint8_t)CONFIG_TOPIC_POWER,
@@ -2770,7 +2962,7 @@ bool PPUC::Connect() {
         m_coils.push_back(
             PPUCCoil(n_pwmOutput["board"].as<uint8_t>(),
                      n_pwmOutput["port"].as<uint8_t>(), (uint8_t)type,
-                     n_pwmOutput["number"].as<uint8_t>(),
+                     n_pwmOutput["number"].as<uint16_t>(),
                      n_pwmOutput["description"].as<std::string>(),
                      n_pwmOutput["ballSearch"] &&
                          n_pwmOutput["ballSearch"].as<bool>()));
@@ -2806,11 +2998,12 @@ bool PPUC::Connect() {
             (uint8_t)CONFIG_TOPIC_PORT, n_lamp["port"].as<uint32_t>()));
         m_pRS485Comm->SendConfigEvent(new ConfigEvent(
             lampBoard, (uint8_t)CONFIG_TOPIC_LAMP_MATRIX, index++,
-            (uint8_t)CONFIG_TOPIC_NUMBER, n_lamp["number"].as<uint32_t>()));
+            (uint8_t)CONFIG_TOPIC_NUMBER,
+            m_pRS485Comm->LampNumberOnBus(n_lamp["number"].as<uint16_t>())));
 
         m_lamps.push_back(PPUCLamp(lampBoard, n_lamp["port"].as<uint8_t>(),
                                    (uint8_t)LED_TYPE_LAMP,
-                                   n_lamp["number"].as<uint8_t>(),
+                                   n_lamp["number"].as<uint16_t>(),
                                    n_lamp["description"].as<std::string>(),
                                    0));
 
@@ -3363,7 +3556,7 @@ bool PPUC::SetGiColorProgram(int string, const std::vector<uint32_t>& colors,
 
 const std::set<uint32_t>& PPUC::GetConfiguredLampColors(int lamp) const {
   static const std::set<uint32_t> kNone;
-  if (lamp < 1 || lamp > 0xFF) {
+  if (lamp < 1 || lamp > 0xFFFF) {
     return kNone;
   }
   auto it = m_configuredLampColors.find(static_cast<uint16_t>(lamp));
@@ -3584,6 +3777,15 @@ std::vector<PPUCBoardVersion> PPUC::QueryBoardVersions(uint32_t waitForBoardsMs)
     }
     if (v.responded) {
       m_boardFirmware[board] = v.FirmwareOrdinal();
+    }
+    if (v.responded && v.FirmwareOrdinal() < kRgbLampsFirmwareOrdinal &&
+        m_rgbLampBoards.count(board) > 0 &&
+        m_rgbLampsRefusedLogged.insert(board).second) {
+      printf(
+          "PPUC: board %u needs io-boards firmware 0.5.16 for its LEDs that "
+          "follow three lamps (red, green, blue); they stay dark until it is "
+          "updated\n",
+          static_cast<unsigned>(board));
     }
   }
   m_pRS485Comm->SetGiProgramsSupported(giProgramsSupported);

@@ -68,6 +68,9 @@ KNOWN_ABSENT = {
     "readDelay": "switchMatrix sub-field, optional; IO_16_8_1's matrix read point, with a firmware default; Time Warp has no matrix",
     # Sub-fields that the reference export does not use.
     "coil": "coilGiMappings sub-field",
+    "red": "optional; an LED that follows three lamps, as Stern SAM games have; Time Warp has none",
+    "green": "same as red",
+    "blue": "same as red",
     "onBrightness": "optional LED field",
     "offBrightness": "optional LED field",
 }

@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <set>
 
 using ppuc_test::Simulator;
 using ppuc_test::SimValue;
@@ -252,6 +253,146 @@ TEST_CASE("simulator: config upload, coils and switches through libppuc") {
                     .empty());
   }
 
+  ppuc->Disconnect();
+}
+
+// A Stern SAM's RGB insert and lamps above 255: a string on board 1 and a lamp
+// matrix on board 2. LED 0 follows three lamps, two of them above 255; LED 1
+// has lamp 300 to itself. An effect on LED 3 starts with lamp 276, and one on
+// LED 4 with lamp 1, which no board has: its number is free on the bus.
+std::string SamYaml(const std::string& port) {
+  const auto effect = [](int segment, int lamp) {
+    return "      - {segment: " + std::to_string(segment) +
+           ", simpleTrigger: {source: lamp, number: " + std::to_string(lamp) +
+           ", value: 1}, colors: ['FF0000'], duration: 0, effect: static, "
+           "reverse: 0, speed: 1000, mode: 0, priority: 1, repeat: -1}\n";
+  };
+  return R"YAML(
+ppucVersion: 1
+rom: simtest
+serialPort: )YAML" +
+         port + R"YAML(
+platform: SAM
+debug: false
+coinDoorClosedSwitch: 22
+gameOnSolenoid: 33
+boards:
+  -
+    number: 1
+    type: IO_16_8_1
+    pollEvents: true
+  -
+    number: 2
+    type: Out_8x10
+    pollEvents: false
+switches:
+  - {description: 'A', number: 11, board: 1, port: 3, debounce: 5, debounceMode: standard}
+lampMatrix:
+  board: 2
+  rows: 10
+  lamps:
+    - {description: 'Matrix', port: 0, number: 310}
+ledStripes:
+  -
+    board: 1
+    port: 29
+    ledType: GRB
+    brightness: 255
+    amount: 5
+    afterGlow: 0
+    lightUp: 0
+    segments:
+      - {number: 0, from: 3, to: 3}
+      - {number: 1, from: 4, to: 4}
+    effects:
+)YAML" + effect(0, 276) + effect(1, 1) + R"YAML(    lamps:
+      - {description: 'Warp', ledNumber: 0, red: 101, green: 276, blue: 339}
+      - {description: 'Alone', ledNumber: 1, number: 300, color: FFFFFF}
+      - {description: 'Matrix lamp', ledNumber: 2, number: 40, color: FFFFFF}
+)YAML";
+}
+
+TEST_CASE("simulator: three lamps mix a color, and lamps above 255 light") {
+  if (ppuc_test::SimulatorDir().empty()) {
+    MESSAGE("PPUC_IO_SIM not set: board simulator tests skipped");
+    return;
+  }
+  TempYaml boards(SamYaml("unused"));
+  Simulator sim(boards.path());
+  TempYaml game(SamYaml(sim.Port()));
+  auto ppuc = std::make_unique<PPUC>();
+  ppuc_test::CaptureStdout([&] { ppuc->LoadConfiguration(game.path()); });
+  bool connected = false;
+  ppuc_test::CaptureStdout([&] { connected = ppuc->Connect(); });
+  REQUIRE_MESSAGE(connected, "PPUC::Connect() against the simulator failed");
+  ppuc->StartUpdates();
+
+  // What a LED at full brightness shows: "fe" for 255.
+  const auto shows = [&](int led, const std::string& color, size_t from) {
+    return !sim.WaitFor(
+                   [&](const std::string& l) {
+                     return SimValue(l, "ev") == "leds" &&
+                            SimValue(l, std::to_string(led).c_str()) == color;
+                   },
+                   2000, from)
+                .empty();
+  };
+  const auto lampChanged = [&](bool on, size_t from) {
+    return !sim.WaitFor(
+                   [&](const std::string& l) {
+                     return SimValue(l, "ev") == "lamp" &&
+                            SimValue(l, "board") == "2" &&
+                            SimValue(l, "on") == (on ? "true" : "false");
+                   },
+                   2000, from)
+                .empty();
+  };
+
+  // PinMAME's numbers are what the host sees and lists.
+  std::set<int> numbers;
+  for (const PPUCLamp& lamp : ppuc->GetLamps()) numbers.insert(lamp.number);
+  CHECK(numbers == std::set<int>{40, 101, 276, 300, 310, 339});
+
+  size_t mark = sim.Mark();
+  ppuc->SetLampState(101, 1);
+  CHECK(shows(0, "fe0000", mark));
+  mark = sim.Mark();
+  ppuc->SetLampState(276, 1);
+  CHECK(shows(0, "fefe00", mark));
+  CHECK(shows(3, "fe0000", mark));  // the effect
+  mark = sim.Mark();
+  ppuc->SetLampState(101, 0);
+  ppuc->SetLampState(339, 1);
+  CHECK(shows(0, "00fefe", mark));
+
+  mark = sim.Mark();
+  ppuc->SetLampState(300, 1);
+  CHECK(shows(1, "fefefe", mark));
+  mark = sim.Mark();
+  REQUIRE(ppuc->SetLampColor(300, 0x00FF00));
+  CHECK(shows(1, "00fe00", mark));
+
+  mark = sim.Mark();
+  ppuc->SetLampState(310, 1);
+  CHECK(lampChanged(true, mark));
+  mark = sim.Mark();
+  ppuc->SetLampState(310, 0);
+  CHECK(lampChanged(false, mark));
+
+  // Neither lamp 40's LED nor the effect of a lamp no board has.
+  for (const std::string& l : sim.Lines()) {
+    if (SimValue(l, "ev") != "leds") continue;
+    for (const char* led : {"2", "4"}) {
+      const std::string color = SimValue(l, led);
+      CHECK((color.empty() || color == "000000"));
+    }
+  }
+  CHECK(sim.WaitFor(
+               [](const std::string& l) {
+                 return SimValue(l, "kind") == "configRefused";
+               },
+               200)
+            .empty());
   ppuc->Disconnect();
 }
 
