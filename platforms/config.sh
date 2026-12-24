@@ -138,6 +138,21 @@ ppuc_stage_doctest() {
 }
 
 
+# Gives the staged headers a new date when any of them changed. They are copied
+# with their own dates (cp -a), and a header older than the objects built from
+# its predecessor would leave those objects as they are: after a dependency
+# moved, the build failed to link or mixed two versions.
+ppuc_touch_changed_headers() {
+   local include_dir="${1}/third-party/include"
+   local stamp="${1}/external/headers.cksum"
+   local sum
+   sum="$(cd "${include_dir}" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 cksum | cksum)"
+   if [ "$(cat "${stamp}" 2>/dev/null)" != "${sum}" ]; then
+      find "${include_dir}" -type f -exec touch {} +
+      echo "${sum}" > "${stamp}"
+   fi
+}
+
 if [ -z "${BUILD_TYPE}" ]; then
    BUILD_TYPE="Release"
 fi

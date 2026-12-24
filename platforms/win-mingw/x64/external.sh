@@ -155,3 +155,5 @@ cp "${UCRT64_BIN}/libwinpthread-1.dll" ${PROJECT_SOURCE_ROOT}/third-party/runtim
 #
 
 ppuc_stage_doctest
+
+ppuc_touch_changed_headers "${PROJECT_SOURCE_ROOT}"

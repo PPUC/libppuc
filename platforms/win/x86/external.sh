@@ -143,3 +143,5 @@ fi
 #
 
 ppuc_stage_doctest
+
+ppuc_touch_changed_headers "${PROJECT_SOURCE_ROOT}"
