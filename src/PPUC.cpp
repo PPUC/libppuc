@@ -16,6 +16,7 @@
 
 #include "Adafruit_NeoPixel.h"
 #include "CpuLeds.h"
+#include "LampMixer.h"
 #include "LedEffects.h"
 #include "Platforms.h"
 #include "RS485Comm.h"
@@ -474,6 +475,13 @@ struct RgbLamps {
   uint32_t red, green, blue;
 };
 
+// Such an LED whose color comes from the levels of its lamps, not from their
+// on and off: one lamp to its board, with a color libppuc sends.
+bool MixesColors(const YAML::Node& led) {
+  return FollowsThreeLamps(led) && led["mixColors"] &&
+         led["mixColors"].as<bool>();
+}
+
 RgbLamps ReadRgbLamps(const YAML::Node& led) {
   return {led["red"].as<uint32_t>(), led["green"].as<uint32_t>(),
           led["blue"].as<uint32_t>()};
@@ -486,6 +494,11 @@ void ValidateLedConfigItem(const YAML::Node& item,
   ValidateRequiredField<uint32_t>(item, itemPath, "number");
   ValidateRequiredField<uint32_t>(item, itemPath, "ledNumber");
   ParseRequiredHexColorField(item, "color", ConfigItemContext(item, itemPath));
+  if (item["mixColors"]) {
+    throw std::runtime_error("invalid YAML configuration: " +
+                             ConfigItemContext(item, itemPath) +
+                             " has 'mixColors' without red, green and blue");
+  }
 }
 
 void ValidateRgbLampsItem(const YAML::Node& item, const std::string& itemPath) {
@@ -500,6 +513,7 @@ void ValidateRgbLampsItem(const YAML::Node& item, const std::string& itemPath) {
     throw std::runtime_error("invalid YAML configuration: " + context +
                              ": lamp number 0 is not a lamp");
   }
+  ValidateOptionalField<bool>(item, itemPath, "mixColors");
   // Both would be dropped without a word.
   if (item["number"]) {
     throw std::runtime_error("invalid YAML configuration: " + context +
@@ -1051,6 +1065,88 @@ void ValidateBoardHardware(const YAML::Node& config) {
   }
 }
 
+// The LEDs with mixColors. Each is one lamp on the bus, with a number of
+// libppuc's own from 65535 down; LEDs that mix the same three share one.
+struct MixedInserts {
+  std::map<ppuc::LampMixer::Lamps, uint16_t> numbers;
+  // Those of their lamps that start an effect on a board. The boards have to
+  // know them; the others stay off the bus.
+  std::set<uint16_t> triggers;
+
+  static ppuc::LampMixer::Lamps LampsOf(const YAML::Node& led) {
+    const RgbLamps lamps = ReadRgbLamps(led);
+    return {static_cast<uint16_t>(lamps.red),
+            static_cast<uint16_t>(lamps.green),
+            static_cast<uint16_t>(lamps.blue)};
+  }
+  uint16_t NumberOf(const YAML::Node& led) const {
+    return numbers.at(LampsOf(led));
+  }
+};
+
+MixedInserts PlanMixedInserts(const YAML::Node& config) {
+  MixedInserts mixed;
+  std::set<uint32_t> used;
+  std::set<uint16_t> triggers;
+  const auto effects = [&triggers](const YAML::Node& item) {
+    if (!HasSequenceItems(item["effects"])) {
+      return;
+    }
+    for (const YAML::Node& effect : item["effects"]) {
+      const YAML::Node trigger = effect["simpleTrigger"];
+      if (trigger && trigger["source"].as<std::string>() != "switch") {
+        triggers.insert(
+            static_cast<uint16_t>(trigger["number"].as<uint32_t>()));
+      }
+    }
+  };
+  if (HasSequenceItems(config["pwmOutput"])) {
+    for (const YAML::Node& output : config["pwmOutput"]) {
+      used.insert(output["number"].as<uint32_t>());
+      effects(output);
+    }
+  }
+  if (config["lampMatrix"] && HasSequenceItems(config["lampMatrix"]["lamps"])) {
+    for (const YAML::Node& lamp : config["lampMatrix"]["lamps"]) {
+      used.insert(lamp["number"].as<uint32_t>());
+    }
+  }
+  if (!HasSequenceItems(config["ledStripes"])) {
+    return mixed;
+  }
+  for (const YAML::Node& stripe : config["ledStripes"]) {
+    effects(stripe);
+    if (!HasSequenceItems(stripe["lamps"])) {
+      continue;
+    }
+    for (const YAML::Node& led : stripe["lamps"]) {
+      if (FollowsThreeLamps(led)) {
+        const RgbLamps lamps = ReadRgbLamps(led);
+        used.insert({lamps.red, lamps.green, lamps.blue});
+        if (MixesColors(led)) {
+          mixed.numbers.emplace(MixedInserts::LampsOf(led), 0);
+        }
+      } else {
+        used.insert(led["number"].as<uint32_t>());
+      }
+    }
+  }
+  used.insert(triggers.begin(), triggers.end());
+  uint32_t next = 0xFFFF;
+  for (auto& [lamps, number] : mixed.numbers) {
+    while (used.count(next) != 0) {
+      --next;
+    }
+    number = static_cast<uint16_t>(next--);
+    for (const uint16_t lamp : lamps) {
+      if (triggers.count(lamp) != 0) {
+        mixed.triggers.insert(lamp);
+      }
+    }
+  }
+  return mixed;
+}
+
 // The lamps of a game, all boards included, and their numbers on the bus.
 // Throws when there are more than the output frame has room for.
 ppuc::LampNumbers AssignLampNumbers(const YAML::Node& config) {
@@ -1067,14 +1163,22 @@ ppuc::LampNumbers AssignLampNumbers(const YAML::Node& config) {
     lamps.insert(static_cast<uint16_t>(number));
   };
   if (HasSequenceItems(config["ledStripes"])) {
+    const MixedInserts mixed = PlanMixedInserts(config);
+    strings.insert(mixed.triggers.begin(), mixed.triggers.end());
     for (const YAML::Node& stripe : config["ledStripes"]) {
       if (!HasSequenceItems(stripe["lamps"])) {
         continue;
       }
       for (const YAML::Node& led : stripe["lamps"]) {
         if (FollowsThreeLamps(led)) {
+          std::set<uint16_t> own;
           for (const char* channel : {"red", "green", "blue"}) {
-            add(strings, led, channel);
+            add(own, led, channel);
+          }
+          if (MixesColors(led)) {
+            strings.insert(mixed.NumberOf(led));
+          } else {
+            strings.insert(own.begin(), own.end());
           }
         } else {
           add(strings, led, "number");
@@ -1515,6 +1619,7 @@ std::vector<PPUCCoilGiMapping> ParseCoilGiMappings(const YAML::Node& config) {
 PPUC::PPUC() {
   m_pRS485Comm = new RS485Comm();
   m_pCpuLeds = new ppuc::CpuLeds();
+  m_pLampMixer = new ppuc::LampMixer();
   m_pRS485Comm->SetSwitchObserver([this](uint16_t number, uint8_t state) {
     m_pCpuLeds->HandleEvent(EVENT_SOURCE_SWITCH, number, state);
   });
@@ -1524,6 +1629,7 @@ PPUC::~PPUC() {
   m_pRS485Comm->Disconnect();
   delete m_pRS485Comm;
   delete m_pCpuLeds;
+  delete m_pLampMixer;
 }
 
 void PPUC::SetLogMessageCallback(PPUC_LogMessageCallback callback,
@@ -1616,6 +1722,14 @@ void PPUC::LoadConfiguration(const char* configFile) {
   }
   m_configuredLampColors.clear();
   m_rgbLampBoards.clear();
+  {
+    std::lock_guard<std::mutex> lock(m_lampMixerMutex);
+    m_pLampMixer->Clear();
+    const MixedInserts mixed = PlanMixedInserts(m_ppucConfig);
+    for (const auto& [lamps, number] : mixed.numbers) {
+      m_pLampMixer->Add(number, lamps);
+    }
+  }
   if (HasSequenceItems(m_ppucConfig["ledStripes"])) {
     for (const YAML::Node& stripe : m_ppucConfig["ledStripes"]) {
       if (HasSequenceItems(stripe["gi"])) {
@@ -1632,6 +1746,9 @@ void PPUC::LoadConfiguration(const char* configFile) {
       // The lamps an RGB insert's color can be set for (SetLampColor).
       if (HasSequenceItems(stripe["lamps"])) {
         for (const YAML::Node& led : stripe["lamps"]) {
+          if (MixesColors(led)) {
+            continue;
+          }
           if (FollowsThreeLamps(led)) {
             m_rgbLampBoards.insert(stripe["board"].as<uint8_t>());
             continue;
@@ -1749,7 +1866,10 @@ void PPUC::ConfigureCpuLeds() {
       m_cpuLedStrips.push_back(std::move(strip));
     }
   }
-  m_pRS485Comm->SetHostLamps(scheduler.TriggerLamps());
+  // Lamps no board has, which nobody needs to be warned about.
+  std::set<uint16_t> hostLamps = scheduler.TriggerLamps();
+  hostLamps.merge(GetMixedLamps());
+  m_pRS485Comm->SetHostLamps(std::move(hostLamps));
   m_pCpuLeds->Configure(std::move(scheduler));
 }
 
@@ -2346,10 +2466,14 @@ void PPUC::SendLedConfigBlock(const YAML::Node& items, uint32_t type,
       uint32_t color = 0xFFFFFF;
       if (type == LED_TYPE_LAMP && FollowsThreeLamps(n_item)) {
         const RgbLamps lamps = ReadRgbLamps(n_item);
-        sentType = LED_TYPE_RGB_LAMPS;
-        number = RgbLampsPack(static_cast<uint8_t>(onBus(lamps.red)),
-                              static_cast<uint8_t>(onBus(lamps.green)),
-                              static_cast<uint8_t>(onBus(lamps.blue)));
+        if (MixesColors(n_item)) {
+          number = onBus(PlanMixedInserts(m_ppucConfig).NumberOf(n_item));
+        } else {
+          sentType = LED_TYPE_RGB_LAMPS;
+          number = RgbLampsPack(static_cast<uint8_t>(onBus(lamps.red)),
+                                static_cast<uint8_t>(onBus(lamps.green)),
+                                static_cast<uint8_t>(onBus(lamps.blue)));
+        }
         // Three lamps to whoever lists or tests them, each in its color.
         m_lamps.push_back(PPUCLamp(board, port, (uint8_t)type,
                                    static_cast<uint16_t>(lamps.red),
@@ -2410,6 +2534,10 @@ bool PPUC::Connect() {
   }
   // The boards forget what they showed too.
   m_pCpuLeds->Reset();
+  {
+    std::lock_guard<std::mutex> lock(m_lampMixerMutex);
+    m_pLampMixer->Reset();
+  }
 
   auto startupAttempt = [this]() -> bool {
     m_coils.clear();
@@ -2610,6 +2738,8 @@ bool PPUC::Connect() {
 
     const YAML::Node& ledStripes = m_ppucConfig["ledStripes"];
     if (HasSequenceItems(ledStripes)) {
+      const MixedInserts mixed = PlanMixedInserts(m_ppucConfig);
+      lampNumbers.insert(mixed.triggers.begin(), mixed.triggers.end());
       for (YAML::Node n_ledStripe : ledStripes) {
         if (isSkippedBoard(n_ledStripe["board"].as<uint8_t>())) {
           continue;
@@ -2617,7 +2747,9 @@ bool PPUC::Connect() {
         const YAML::Node& lamps = n_ledStripe["lamps"];
         if (HasSequenceItems(lamps)) {
           for (YAML::Node n_lamp : lamps) {
-            if (FollowsThreeLamps(n_lamp)) {
+            if (MixesColors(n_lamp)) {
+              lampNumbers.insert(mixed.NumberOf(n_lamp));
+            } else if (FollowsThreeLamps(n_lamp)) {
               const RgbLamps rgb = ReadRgbLamps(n_lamp);
               for (uint32_t lamp : {rgb.red, rgb.green, rgb.blue}) {
                 lampNumbers.insert(static_cast<uint16_t>(lamp));
@@ -3441,10 +3573,62 @@ void PPUC::SetCoilPowerScale(int number, uint8_t scale) {
 }
 
 void PPUC::SetLampState(int number, int state) {
+  SetLampLevel(number, state == 0 ? 0 : 255);
+}
+
+void PPUC::SetLampLevel(int number, int level) {
   uint16_t lampNo = number;
-  uint8_t lampState = state == 0 ? 0 : 1;
+  uint8_t lampState = level == 0 ? 0 : 1;
   m_pCpuLeds->HandleEvent(EVENT_SOURCE_LIGHT, lampNo, lampState);
   m_pRS485Comm->QueueEvent(new Event(EVENT_SOURCE_LIGHT, lampNo, lampState));
+
+  std::lock_guard<std::mutex> lock(m_lampMixerMutex);
+  if (m_pLampMixer->Has(lampNo)) {
+    m_pLampMixer->SetLevel(lampNo,
+                           static_cast<uint8_t>(std::clamp(level, 0, 255)));
+    SendMixedLampsLocked();
+  }
+}
+
+std::set<uint16_t> PPUC::GetMixedLamps() const {
+  std::lock_guard<std::mutex> lock(m_lampMixerMutex);
+  return m_pLampMixer->LampNumbers();
+}
+
+void PPUC::BeginLamps() {
+  std::lock_guard<std::mutex> lock(m_lampMixerMutex);
+  ++m_lampBatches;
+}
+
+void PPUC::EndLamps() {
+  std::lock_guard<std::mutex> lock(m_lampMixerMutex);
+  if (m_lampBatches > 0) {
+    --m_lampBatches;
+  }
+  SendMixedLampsLocked();
+}
+
+void PPUC::SendMixedLampsLocked() {
+  if (m_lampBatches > 0) {
+    return;
+  }
+  for (const ppuc::LampMixer::Change& change : m_pLampMixer->TakeChanges()) {
+    // The color first: the run loop sends it ahead of the frame that lights
+    // the lamp. Off never waits for a color, a shot that no longer counts
+    // must not stay lit.
+    if (change.colorChanged) {
+      ppuc::v2::LampColor color;
+      color.lamp = change.number;
+      color.configured = change.rgb == 0xFFFFFF;
+      color.rgb = color.configured ? 0 : change.rgb;
+      m_pRS485Comm->SetLampColor(color);
+    }
+    if (change.onChanged) {
+      m_pRS485Comm->SetLampDark(change.number, !change.on);
+      m_pRS485Comm->QueueEvent(new Event(EVENT_SOURCE_LIGHT, change.number,
+                                         change.on ? 1 : 0));
+    }
+  }
 }
 
 void PPUC::SetGIState(int string, int brightness) {
@@ -3628,8 +3812,8 @@ void PPUC::TriggerEvent(uint8_t source, int number, int value) {
     m_pCpuLeds->HandleEvent(source, static_cast<uint16_t>(number),
                             static_cast<uint8_t>(value));
   } else if (source == EVENT_SOURCE_LIGHT) {
-    m_pCpuLeds->HandleEvent(source, static_cast<uint16_t>(number),
-                            value == 0 ? 0 : 1);
+    SetLampState(number, value);
+    return;
   }
   m_pRS485Comm->QueueEvent(new Event(source, static_cast<uint16_t>(number),
                                      static_cast<uint8_t>(value)));
@@ -3787,6 +3971,13 @@ std::vector<PPUCBoardVersion> PPUC::QueryBoardVersions(uint32_t waitForBoardsMs)
           "updated\n",
           static_cast<unsigned>(board));
     }
+  }
+  if (!lampColorsSupported && !GetMixedLamps().empty() &&
+      !m_mixColorsRefusedLogged) {
+    m_mixColorsRefusedLogged = true;
+    printf(
+        "PPUC: LEDs with mixColors need io-boards firmware 0.5.11 on every "
+        "board; they are white until it is updated\n");
   }
   m_pRS485Comm->SetGiProgramsSupported(giProgramsSupported);
   m_pRS485Comm->SetLampColorsSupported(lampColorsSupported);

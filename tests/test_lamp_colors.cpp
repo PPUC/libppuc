@@ -142,16 +142,17 @@ TEST_CASE("a lamp color goes out once per change") {
   CHECK(table.Set(Color(12, 0)));
 }
 
-TEST_CASE("lamp colors go out one at a time, lowest lamp first") {
+TEST_CASE("lamp colors go out one at a time, the longest waiting first") {
   ppuc::LampColorTable table;
   table.Set(Color(48, 0xFF0000));
   table.Set(Color(12, 0x0000FF));
+  table.Set(Color(48, 0x00FF00));  // keeps its place
   ppuc::v2::LampColor color;
   REQUIRE(table.TakeDue(color));
-  CHECK(color.lamp == 12);
+  CHECK(color == Color(48, 0x00FF00));
   CHECK(table.AnyDue());
   REQUIRE(table.TakeDue(color));
-  CHECK(color.lamp == 48);
+  CHECK(color.lamp == 12);
   CHECK_FALSE(table.AnyDue());
 }
 

@@ -1,8 +1,10 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <set>
+#include <vector>
 
 #include "io-boards/PPUCProtocolV2.h"
 
@@ -29,6 +31,7 @@ class LampColorTable {
   void Reset() {
     m_colors.clear();
     m_due.clear();
+    m_dark.clear();
   }
 
   // True when this changes what the lamp shows, so a frame is due. The same
@@ -47,28 +50,40 @@ class LampColorTable {
       }
       it->second = color;
     }
-    m_due.insert(color.lamp);
+    MarkDue(color.lamp);
     return true;
+  }
+
+  // A lamp whose LEDs are off keeps its color back until they light: nobody
+  // sees it, and the ones that are lit go first. Only a mixed insert (see
+  // LampMixer.h) is ever said to be dark.
+  void SetDark(uint16_t lamp, bool dark) {
+    if (dark) {
+      m_dark.insert(lamp);
+    } else {
+      m_dark.erase(lamp);
+    }
   }
 
   // Every lamp that has been given a color since the boards were restarted
   // goes out again. After a session resync.
   void MarkSentDue() {
     for (const auto& entry : m_colors) {
-      m_due.insert(entry.first);
+      MarkDue(entry.first);
     }
   }
 
-  bool AnyDue() const { return !m_due.empty(); }
+  bool AnyDue() const { return NextDue() != m_due.end(); }
 
-  // The next color to send, lowest lamp first.
+  // The next color to send: the one that has waited longest. By number, an
+  // insert that keeps changing would hold back all above it for ever.
   bool TakeDue(v2::LampColor& out) {
-    if (m_due.empty()) {
+    const auto next = NextDue();
+    if (next == m_due.end()) {
       return false;
     }
-    const uint16_t lamp = *m_due.begin();
-    m_due.erase(m_due.begin());
-    out = m_colors.at(lamp);
+    out = m_colors.at(*next);
+    m_due.erase(next);
     return true;
   }
 
@@ -84,8 +99,21 @@ class LampColorTable {
   }
 
  private:
+  void MarkDue(uint16_t lamp) {
+    if (std::find(m_due.begin(), m_due.end(), lamp) == m_due.end()) {
+      m_due.push_back(lamp);
+    }
+  }
+
+  std::vector<uint16_t>::const_iterator NextDue() const {
+    return std::find_if(m_due.begin(), m_due.end(), [this](uint16_t lamp) {
+      return m_dark.count(lamp) == 0;
+    });
+  }
+
   std::map<uint16_t, v2::LampColor> m_colors;
-  std::set<uint16_t> m_due;
+  std::vector<uint16_t> m_due;  // in the order they came
+  std::set<uint16_t> m_dark;
 };
 
 }  // namespace ppuc

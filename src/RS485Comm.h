@@ -181,6 +181,8 @@ class RS485Comm {
   // kAdminLampColor. Sent by the run loop once per change, one lamp per pass,
   // and again after a session resync. False when it changes nothing.
   bool SetLampColor(const ppuc::v2::LampColor& color);
+  // See LampColorTable::SetDark().
+  void SetLampDark(uint16_t lamp, bool dark);
   ppuc::v2::LampColor GetLampColor(uint16_t lamp);
   // Cleared when a board runs firmware that does not know the lamp color
   // command (before 0.5.11): it would resync its parser on every one.

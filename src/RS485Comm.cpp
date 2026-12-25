@@ -2873,6 +2873,12 @@ bool RS485Comm::SetLampColor(const ppuc::v2::LampColor& color) {
   return true;
 }
 
+void RS485Comm::SetLampDark(uint16_t lamp, bool dark) {
+  std::lock_guard<std::mutex> lock(m_lampColorMutex);
+  m_lampColors.SetDark(lamp, dark);
+  m_lampColorsDue = m_lampColors.AnyDue();
+}
+
 ppuc::v2::LampColor RS485Comm::GetLampColor(uint16_t lamp) {
   std::lock_guard<std::mutex> lock(m_lampColorMutex);
   return m_lampColors.Get(lamp);

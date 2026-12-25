@@ -195,6 +195,14 @@ Optional metadata parsed and exposed here:
   dark, and `QueryBoardVersions()` says so once per board. `GetLamps()` lists
   the three lamps singly for the lamp tests; `SetLampColor()` does not reach
   them.
+- `mixColors: true` beside `red`, `green` and `blue`: `ppuc::LampMixer`
+  (`src/LampMixer.h`) makes the LED's color of the three lamps' levels. The LED
+  is one ordinary lamp on the bus, numbered from 65535 down inside libppuc, and
+  its color goes out as `kAdminLampColor` (firmware 0.5.11 on every board, else
+  it stays white). The host asks `GetMixedLamps()` which lamps need levels and
+  gives them with `SetLampLevel()`, all changes of one sample between
+  `BeginLamps()` and `EndLamps()`, or a color goes out per channel. Off never
+  waits for a color. Measured: ppuc `docs/PLATFORMS.md`.
 - `switchGroups` → named groups exposed to the Lua rules engine. The group
   `buttons` is built in from `button: true` switches and cannot be overridden.
 

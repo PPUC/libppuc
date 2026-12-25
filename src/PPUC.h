@@ -24,6 +24,7 @@
 
 #include <functional>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -31,6 +32,7 @@
 class RS485Comm;
 namespace ppuc {
 class CpuLeds;
+class LampMixer;
 }
 
 
@@ -132,6 +134,16 @@ class PPUCAPI PPUC {
 
   void SetSolenoidState(int number, int state);
   void SetLampState(int number, int state);
+  // The same with the level the ROM gives the lamp, 0 to 255 or up to any
+  // other top. It counts for the LEDs that mix three lamps by level
+  // (`mixColors`, see LampMixer.h); every other lamp is on unless it is 0.
+  void SetLampLevel(int number, int level);
+  // The lamps whose level counts.
+  std::set<uint16_t> GetMixedLamps() const;
+  // Around several lamps that belong together, or an insert's color goes out
+  // once per channel. On and off waits for EndLamps() for these inserts too.
+  void BeginLamps();
+  void EndLamps();
   // Motors whose speed the ROM sets by pulsing them. The host measures it and
   // passes it on with SetCoilPowerScale.
   std::vector<uint16_t> GetRomSpeedCoils() const;
@@ -310,6 +322,13 @@ class PPUCAPI PPUC {
   bool m_giProgramsRefusedLogged = false;
   std::map<uint16_t, std::set<uint32_t>> m_configuredLampColors;
   bool m_lampColorsRefusedLogged = false;
+  // LEDs with mixColors, see LampMixer.h. SetLampState() and SetLampLevel()
+  // may come from different threads.
+  mutable std::mutex m_lampMixerMutex;
+  ppuc::LampMixer* m_pLampMixer;
+  int m_lampBatches = 0;
+  bool m_mixColorsRefusedLogged = false;
+  void SendMixedLampsLocked();
   // Boards with LEDs that follow three lamps, which older firmware leaves dark.
   std::set<uint8_t> m_rgbLampBoards;
   std::set<uint8_t> m_rgbLampsRefusedLogged;

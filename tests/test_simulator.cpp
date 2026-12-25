@@ -396,6 +396,84 @@ TEST_CASE("simulator: three lamps mix a color, and lamps above 255 light") {
   ppuc->Disconnect();
 }
 
+// The same insert with mixColors: one lamp on the bus whose color libppuc
+// sends. LED 0 mixes 101, 276 and 339, and lamp 276 still starts its effect.
+TEST_CASE("simulator: an insert mixes its color from three levels") {
+  if (ppuc_test::SimulatorDir().empty()) {
+    MESSAGE("PPUC_IO_SIM not set: board simulator tests skipped");
+    return;
+  }
+  const auto mixed = [](std::string yaml) {
+    const std::string blue = "blue: 339";
+    return yaml.replace(yaml.find(blue), blue.size(),
+                        blue + ", mixColors: true");
+  };
+  TempYaml boards(mixed(SamYaml("unused")));
+  Simulator sim(boards.path());
+  TempYaml game(mixed(SamYaml(sim.Port())));
+  auto ppuc = std::make_unique<PPUC>();
+  ppuc_test::CaptureStdout([&] { ppuc->LoadConfiguration(game.path()); });
+  CHECK(ppuc->GetMixedLamps() == std::set<uint16_t>{101, 276, 339});
+  bool connected = false;
+  ppuc_test::CaptureStdout([&] { connected = ppuc->Connect(); });
+  REQUIRE_MESSAGE(connected, "PPUC::Connect() against the simulator failed");
+  // The lamp test still finds the three.
+  std::set<int> numbers;
+  for (const PPUCLamp& lamp : ppuc->GetLamps()) numbers.insert(lamp.number);
+  CHECK(numbers == std::set<int>{40, 101, 276, 300, 310, 339});
+  ppuc->StartUpdates();
+
+  const auto led = [&](int number, const std::string& color, size_t from) {
+    return !sim.WaitFor(
+                   [&](const std::string& l) {
+                     return SimValue(l, "ev") == "leds" &&
+                            SimValue(l, std::to_string(number).c_str()) ==
+                                color;
+                   },
+                   2000, from)
+                .empty();
+  };
+  const auto set = [&](int r, int g, int b) {
+    ppuc->BeginLamps();
+    ppuc->SetLampLevel(101, r);
+    ppuc->SetLampLevel(276, g);
+    ppuc->SetLampLevel(339, b);
+    ppuc->EndLamps();
+  };
+
+  size_t mark = sim.Mark();
+  set(255, 90, 0);
+  // Never white, its configured color, on the way.
+  const std::string first = sim.WaitFor(
+      [](const std::string& l) {
+        return SimValue(l, "ev") == "leds" && !SimValue(l, "0").empty() &&
+               SimValue(l, "0") != "000000";
+      },
+      2000, mark);
+  CHECK(SimValue(first, "0") == "fe5400");
+  CHECK(led(3, "fe0000", mark));  // the effect of lamp 276
+
+  mark = sim.Mark();
+  set(120, 42, 0);  // dimmer, the same color
+  set(0, 0, 0);
+  CHECK(led(0, "000000", mark));
+  mark = sim.Mark();
+  set(0, 200, 220);
+  CHECK(led(0, "00fefe", mark));
+  // On and off as the lamp test has it.
+  set(0, 0, 0);
+  mark = sim.Mark();
+  ppuc->SetLampState(339, 1);
+  CHECK(led(0, "0000fe", mark));
+  CHECK(sim.WaitFor(
+               [](const std::string& l) {
+                 return SimValue(l, "kind") == "configRefused";
+               },
+               200)
+            .empty());
+  ppuc->Disconnect();
+}
+
 // IO_16_8_1's matrix timing: strobeTime and readDelay reach the board as
 // config tuples under its switch matrix, and it takes them.
 TEST_CASE("simulator: a matrix's strobe and read delay reach the board") {
