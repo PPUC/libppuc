@@ -256,6 +256,71 @@ TEST_CASE("simulator: config upload, coils and switches through libppuc") {
   ppuc->Disconnect();
 }
 
+// A ROM empties its locks and the outhole with no game running, after a tilt
+// or after the game.
+TEST_CASE("simulator: a coil with ignoreGameOn fires without a game") {
+  if (ppuc_test::SimulatorDir().empty()) {
+    MESSAGE("PPUC_IO_SIM not set: board simulator tests skipped");
+    return;
+  }
+  const auto exempt = [](std::string yaml, bool set) {
+    const std::string number = "    number: 7\n";
+    return yaml.replace(yaml.find(number), number.size(),
+                        number + (set ? "    ignoreGameOn: true\n" : ""));
+  };
+  for (const bool set : {false, true}) {
+    CAPTURE(set);
+    TempYaml boards(exempt(GameYaml("unused"), set));
+    Simulator sim(boards.path());
+    TempYaml game(exempt(GameYaml(sim.Port()), set));
+    auto ppuc = std::make_unique<PPUC>();
+    ppuc_test::CaptureStdout([&] { ppuc->LoadConfiguration(game.path()); });
+    bool connected = false;
+    ppuc_test::CaptureStdout([&] { connected = ppuc->Connect(); });
+    REQUIRE_MESSAGE(connected, "PPUC::Connect() against the simulator failed");
+    ppuc->StartUpdates();
+
+    const auto fires = [&](int pin, size_t mark) {
+      return !sim.WaitFor(
+                     [pin](const std::string& l) {
+                       return IsPin(l, 1, pin) && SimValue(l, "value") != "0";
+                     },
+                     500, mark)
+                  .empty();
+    };
+    const auto pulse = [&] {
+      const size_t mark = sim.Mark();
+      ppuc->SetSolenoidState(7, 1);
+      const bool fired = fires(19, mark);
+      ppuc->SetSolenoidState(7, 0);
+      std::this_thread::sleep_for(std::chrono::milliseconds(200));
+      return fired;
+    };
+
+    sim.Switch(22, true);  // coin door closed, game-on never set
+    REQUIRE(WaitForSwitch(*ppuc, 22, 1, 2000));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(pulse() == set);
+    // The sling waits for the game.
+    const size_t sling = sim.Mark();
+    sim.PulseSwitch(30, 15);
+    CHECK_FALSE(fires(20, sling));
+    // The game ends: the same as before it.
+    ppuc->SetSolenoidState(25, 1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(pulse());
+    ppuc->SetSolenoidState(25, 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(pulse() == set);
+    // The coin door cuts it.
+    sim.Switch(22, false);
+    REQUIRE(WaitForSwitch(*ppuc, 22, 0, 2000));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK_FALSE(pulse());
+    ppuc->Disconnect();
+  }
+}
+
 // A Stern SAM's RGB insert and lamps above 255: a string on board 1 and a lamp
 // matrix on board 2. LED 0 follows three lamps, two of them above 255; LED 1
 // has lamp 300 to itself. An effect on LED 3 starts with lamp 276, and one on
