@@ -42,6 +42,13 @@
 #ifndef PLATFORM_PLAYMATIC1
 #define PLATFORM_PLAYMATIC1 45
 #endif
+// ppuc's GameOnHold.h goes by the next two numbers.
+#ifndef PLATFORM_PLAYMATIC2
+#define PLATFORM_PLAYMATIC2 46
+#endif
+#ifndef PLATFORM_PLAYMATIC4
+#define PLATFORM_PLAYMATIC4 47
+#endif
 #ifndef PLATFORM_SPIKE1
 #define PLATFORM_SPIKE1 52
 #endif
@@ -81,6 +88,8 @@ inline constexpr PlatformName kPlatformNames[] = {
     {"SPINBALL", PLATFORM_SPINBALL},
     {"TAITO", PLATFORM_TAITO},
     {"PLAYMATIC1", PLATFORM_PLAYMATIC1},
+    {"PLAYMATIC2", PLATFORM_PLAYMATIC2},
+    {"PLAYMATIC4", PLATFORM_PLAYMATIC4},
     {"WHITESTAR", PLATFORM_WHITESTAR},
     {"SAM", PLATFORM_SAM},
     {"SPIKE1", PLATFORM_SPIKE1},
