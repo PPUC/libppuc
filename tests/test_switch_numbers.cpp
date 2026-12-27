@@ -57,9 +57,12 @@ TEST_CASE("platforms by name") {
   CHECK(ppuc::PlatformFromName("SPINBALL") == PLATFORM_SPINBALL);
   CHECK(ppuc::PlatformFromName("TAITO") == PLATFORM_TAITO);
   CHECK(ppuc::PlatformFromName("PLAYMATIC1") == PLATFORM_PLAYMATIC1);
-  // The numbers themselves count: ppuc's GameOnHold.h repeats them.
+  // The numbers themselves count: ppuc's GameOnHold.h and MadeGameOn.h repeat
+  // them.
   CHECK(ppuc::PlatformFromName("PLAYMATIC2") == 46);
   CHECK(ppuc::PlatformFromName("PLAYMATIC4") == 47);
+  CHECK(ppuc::PlatformFromName("ZAC1") == 48);
+  CHECK(ppuc::PlatformFromName("ZAC2") == 49);
   CHECK(ppuc::PlatformFromName("something else") == PLATFORM_SYS11);
 }
 

@@ -49,6 +49,13 @@
 #ifndef PLATFORM_PLAYMATIC4
 #define PLATFORM_PLAYMATIC4 47
 #endif
+// And its MadeGameOn.h by these two.
+#ifndef PLATFORM_ZAC1
+#define PLATFORM_ZAC1 48
+#endif
+#ifndef PLATFORM_ZAC2
+#define PLATFORM_ZAC2 49
+#endif
 #ifndef PLATFORM_SPIKE1
 #define PLATFORM_SPIKE1 52
 #endif
@@ -90,6 +97,8 @@ inline constexpr PlatformName kPlatformNames[] = {
     {"PLAYMATIC1", PLATFORM_PLAYMATIC1},
     {"PLAYMATIC2", PLATFORM_PLAYMATIC2},
     {"PLAYMATIC4", PLATFORM_PLAYMATIC4},
+    {"ZAC1", PLATFORM_ZAC1},
+    {"ZAC2", PLATFORM_ZAC2},
     {"WHITESTAR", PLATFORM_WHITESTAR},
     {"SAM", PLATFORM_SAM},
     {"SPIKE1", PLATFORM_SPIKE1},
