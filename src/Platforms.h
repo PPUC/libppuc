@@ -59,6 +59,26 @@
 #ifndef PLATFORM_SPIKE1
 #define PLATFORM_SPIKE1 52
 #endif
+#ifndef PLATFORM_INDER1
+#define PLATFORM_INDER1 53
+#endif
+// GameOnHold.h again.
+#ifndef PLATFORM_INDER2
+#define PLATFORM_INDER2 54
+#endif
+#ifndef PLATFORM_PEYPER
+#define PLATFORM_PEYPER 55
+#endif
+// MadeGameOn.h again.
+#ifndef PLATFORM_MAC
+#define PLATFORM_MAC 56
+#endif
+#ifndef PLATFORM_CICPLAY
+#define PLATFORM_CICPLAY 57
+#endif
+#ifndef PLATFORM_LTD3
+#define PLATFORM_LTD3 58
+#endif
 #ifndef PLATFORM_GTS1
 #define PLATFORM_GTS1 60
 #endif
@@ -99,6 +119,12 @@ inline constexpr PlatformName kPlatformNames[] = {
     {"PLAYMATIC4", PLATFORM_PLAYMATIC4},
     {"ZAC1", PLATFORM_ZAC1},
     {"ZAC2", PLATFORM_ZAC2},
+    {"INDER1", PLATFORM_INDER1},
+    {"INDER2", PLATFORM_INDER2},
+    {"PEYPER", PLATFORM_PEYPER},
+    {"MAC", PLATFORM_MAC},
+    {"CICPLAY", PLATFORM_CICPLAY},
+    {"LTD3", PLATFORM_LTD3},
     {"WHITESTAR", PLATFORM_WHITESTAR},
     {"SAM", PLATFORM_SAM},
     {"SPIKE1", PLATFORM_SPIKE1},
