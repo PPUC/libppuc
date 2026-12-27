@@ -104,6 +104,20 @@ TEST_CASE("a lamp on a matrix or an output never gets number 0") {
   }(), {}));
 }
 
+TEST_CASE("a Gottlieb's lamp 0 on a matrix gets a number the board takes") {
+  LampNumbers numbers;
+  REQUIRE(numbers.Assign({0, 1}, {0, 2, 3}, true));
+  CHECK(numbers.OnBus(0) == 4);
+  CHECK(numbers.OnBus(1) == 1);
+  CHECK(numbers.OnBus(3) == 3);
+  // On a string only, 0 is a number as any other.
+  REQUIRE(numbers.Assign({0, 1}, {2}, true));
+  CHECK(numbers.OnBus(0) == 0);
+  // Elsewhere 0 is no lamp and stays.
+  REQUIRE(numbers.Assign({}, {0, 2}));
+  CHECK(numbers.OnBus(0) == 0);
+}
+
 TEST_CASE("a number given away is no longer the one of a lamp without an LED") {
   LampNumbers numbers;
   REQUIRE(numbers.Assign({2, 300}, {}));

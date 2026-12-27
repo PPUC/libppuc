@@ -23,9 +23,12 @@ class LampNumbers {
   // or an output of their own, where the firmware takes 0 for "no lamp", so
   // they never get it. A lamp may be in both.
   //
+  // `zeroIsLamp`: a Gottlieb System 80 or 3 numbers its lamps from 0. On a
+  // driver that one needs a number the firmware takes, as one above 255 does.
+  //
   // False when they do not fit; the numbers are then as they were.
   bool Assign(const std::set<uint16_t>& strings,
-              const std::set<uint16_t>& drivers) {
+              const std::set<uint16_t>& drivers, bool zeroIsLamp = false) {
     std::set<uint16_t> all = strings;
     all.insert(drivers.begin(), drivers.end());
     if (all.size() > kMaxLamps) return false;
@@ -34,7 +37,10 @@ class LampNumbers {
     std::set<uint16_t> given;
     uint16_t next = 1;
     const auto move = [&](uint16_t number, bool zeroAllowed) {
-      if (number <= 0xFF || moved.count(number) != 0) return true;
+      const bool noNumber = number == 0 && zeroIsLamp && !zeroAllowed;
+      if ((number <= 0xFF && !noNumber) || moved.count(number) != 0) {
+        return true;
+      }
       while (next <= 0xFF && all.count(next) != 0) ++next;
       if (next > 0xFF && (!zeroAllowed || all.count(0) != 0)) return false;
       const uint16_t bus = next <= 0xFF ? next++ : 0;
@@ -63,7 +69,7 @@ class LampNumbers {
                                       : number;
   }
 
-  // The lamps above 255 and their numbers on the bus.
+  // The lamps above 255 (and a Gottlieb's lamp 0) and their numbers on the bus.
   const std::map<uint16_t, uint16_t>& Moved() const { return m_moved; }
 
  private:

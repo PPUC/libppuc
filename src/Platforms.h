@@ -67,4 +67,10 @@ inline uint8_t PlatformFromName(const std::string& name) {
   return PLATFORM_SYS11;
 }
 
+// Whether PinMAME numbers the platform's lamps from 0, as Gottlieb's manuals do
+// from System 80 on (gts80.c, gts3.c). Everywhere else 0 is no lamp.
+inline bool HasLampZero(uint8_t platform) {
+  return platform == PLATFORM_GTS80 || platform == PLATFORM_GTS3;
+}
+
 }  // namespace ppuc

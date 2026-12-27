@@ -461,6 +461,40 @@ TEST_CASE("simulator: three lamps mix a color, and lamps above 255 light") {
   ppuc->Disconnect();
 }
 
+// A Gottlieb's lamps start at 0, which the board takes for no lamp.
+TEST_CASE("simulator: lamp 0 of a Gottlieb lights on a lamp matrix") {
+  if (ppuc_test::SimulatorDir().empty()) {
+    MESSAGE("PPUC_IO_SIM not set: board simulator tests skipped");
+    return;
+  }
+  const auto gottlieb = [](std::string yaml) {
+    yaml.replace(yaml.find("platform: SAM"), 13, "platform: GTS3");
+    return yaml.replace(yaml.find("number: 310"), 11, "number: 0");
+  };
+  TempYaml boards(gottlieb(SamYaml("unused")));
+  Simulator sim(boards.path());
+  TempYaml game(gottlieb(SamYaml(sim.Port())));
+  auto ppuc = std::make_unique<PPUC>();
+  ppuc_test::CaptureStdout([&] { ppuc->LoadConfiguration(game.path()); });
+  bool connected = false;
+  ppuc_test::CaptureStdout([&] { connected = ppuc->Connect(); });
+  REQUIRE_MESSAGE(connected, "PPUC::Connect() against the simulator failed");
+  ppuc->StartUpdates();
+  for (const bool on : {true, false}) {
+    const size_t mark = sim.Mark();
+    ppuc->SetLampState(0, on ? 1 : 0);
+    CHECK(!sim.WaitFor(
+                  [&](const std::string& l) {
+                    return SimValue(l, "ev") == "lamp" &&
+                           SimValue(l, "board") == "2" &&
+                           SimValue(l, "on") == (on ? "true" : "false");
+                  },
+                  2000, mark)
+               .empty());
+  }
+  ppuc->Disconnect();
+}
+
 // The same insert with mixColors: one lamp on the bus whose color libppuc
 // sends. LED 0 mixes 101, 276 and 339, and lamp 276 still starts its effect.
 TEST_CASE("simulator: an insert mixes its color from three levels") {

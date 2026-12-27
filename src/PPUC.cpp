@@ -765,6 +765,11 @@ uint8_t ConfiguredBoardType(const YAML::Node& board) {
       board["type"].as<std::string>().c_str());
 }
 
+bool HasLampZero(const YAML::Node& config) {
+  return ppuc::HasLampZero(
+      ppuc::PlatformFromName(config["platform"].as<std::string>()));
+}
+
 [[noreturn]] void ThrowHardwareError(const YAML::Node& item,
                                      const std::string& path,
                                      const std::string& problem) {
@@ -982,7 +987,7 @@ void ValidateBoardHardware(const YAML::Node& config) {
                                std::to_string(positions) + " with " +
                                std::to_string(rows) + " rows");
       }
-      if (item["number"].as<uint32_t>() == 0) {
+      if (item["number"].as<uint32_t>() == 0 && !HasLampZero(config)) {
         ThrowHardwareError(item, path, "lamp number 0 is not a lamp");
       }
       lampMatrixLines |=
@@ -1200,7 +1205,7 @@ ppuc::LampNumbers AssignLampNumbers(const YAML::Node& config) {
   }
 
   ppuc::LampNumbers numbers;
-  if (!numbers.Assign(strings, drivers)) {
+  if (!numbers.Assign(strings, drivers, HasLampZero(config))) {
     std::set<uint16_t> all = strings;
     all.insert(drivers.begin(), drivers.end());
     throw std::runtime_error(
