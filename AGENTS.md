@@ -288,7 +288,8 @@ a firmware transfer on the simulator.
   not fit the byte the boards keep. `src/LampNumbers.h` gives them free
   numbers for the bus: mapping frames, LED, matrix and output configs, effect
   triggers and `kAdminLampColor` carry those; everything the host sees keeps
-  the configured number. Numbers up to 255 are never moved. More than 256
+  the configured number. Numbers up to 255 are never moved, but for lamp 0 of a
+  Gottlieb System 80 or 3 on a lamp matrix or an output. More than 256
   lamps in one game are a configuration error. Debug output names the moved
   ones. Covered by `tests/test_lamp_numbers.cpp` and `tests/test_simulator.cpp`.
 - Dense wire mappings do not need to preserve the highest logical number. 64
