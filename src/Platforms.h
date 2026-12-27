@@ -36,6 +36,12 @@
 #ifndef PLATFORM_SPINBALL
 #define PLATFORM_SPINBALL 43
 #endif
+#ifndef PLATFORM_TAITO
+#define PLATFORM_TAITO 44
+#endif
+#ifndef PLATFORM_PLAYMATIC1
+#define PLATFORM_PLAYMATIC1 45
+#endif
 #ifndef PLATFORM_SPIKE1
 #define PLATFORM_SPIKE1 52
 #endif
@@ -73,6 +79,8 @@ inline constexpr PlatformName kPlatformNames[] = {
     {"ATARI2", PLATFORM_ATARI2},
     {"ALVING", PLATFORM_ALVING},
     {"SPINBALL", PLATFORM_SPINBALL},
+    {"TAITO", PLATFORM_TAITO},
+    {"PLAYMATIC1", PLATFORM_PLAYMATIC1},
     {"WHITESTAR", PLATFORM_WHITESTAR},
     {"SAM", PLATFORM_SAM},
     {"SPIKE1", PLATFORM_SPIKE1},
@@ -92,9 +100,11 @@ inline uint8_t PlatformFromName(const std::string& name) {
 }
 
 // Whether PinMAME numbers the platform's lamps from 0, as Gottlieb's manuals do
-// from System 80 on (gts80.c, gts3.c). Everywhere else 0 is no lamp.
+// from System 80 on (gts80.c, gts3.c) and Taito do Brasil's (taito.c).
+// Everywhere else 0 is no lamp.
 inline bool HasLampZero(uint8_t platform) {
-  return platform == PLATFORM_GTS80 || platform == PLATFORM_GTS3;
+  return platform == PLATFORM_GTS80 || platform == PLATFORM_GTS3 ||
+         platform == PLATFORM_TAITO;
 }
 
 }  // namespace ppuc

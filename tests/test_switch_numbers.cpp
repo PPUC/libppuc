@@ -55,6 +55,8 @@ TEST_CASE("platforms by name") {
   CHECK(ppuc::PlatformFromName("ATARI2") == PLATFORM_ATARI2);
   CHECK(ppuc::PlatformFromName("ALVING") == PLATFORM_ALVING);
   CHECK(ppuc::PlatformFromName("SPINBALL") == PLATFORM_SPINBALL);
+  CHECK(ppuc::PlatformFromName("TAITO") == PLATFORM_TAITO);
+  CHECK(ppuc::PlatformFromName("PLAYMATIC1") == PLATFORM_PLAYMATIC1);
   CHECK(ppuc::PlatformFromName("something else") == PLATFORM_SYS11);
 }
 

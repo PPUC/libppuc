@@ -280,14 +280,15 @@ TEST_CASE("Out_8x10 drives a lamp matrix of 8 columns by up to 10 rows") {
                  "lamp number 0 is not a lamp"));
 }
 
-TEST_CASE("a Gottlieb System 80 or 3 has a lamp 0") {
-  for (const char* platform : {"GTS80", "GTS3", "GTS1", "DE"}) {
+TEST_CASE("a Gottlieb System 80 or 3 and a Taito have a lamp 0") {
+  for (const char* platform : {"GTS80", "GTS3", "TAITO", "GTS1", "DE"}) {
     CAPTURE(platform);
     std::string yaml = Boards() + LampMatrix(4, 8, 0, 0);
     yaml.replace(yaml.find("platform: WPC"), 13,
                  std::string("platform: ") + platform);
     const bool fromZero = std::string(platform) == "GTS80" ||
-                          std::string(platform) == "GTS3";
+                          std::string(platform) == "GTS3" ||
+                          std::string(platform) == "TAITO";
     CHECK(LoadAndCaptureError(yaml).empty() == fromZero);
   }
 }
