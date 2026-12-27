@@ -71,6 +71,7 @@ KNOWN_ABSENT = {
     "red": "optional; an LED that follows three lamps, as Stern SAM games have; Time Warp has none",
     "green": "same as red",
     "blue": "same as red",
+    "mixColors": "optional; for an LED that follows three lamps, beside red, green and blue; Time Warp has none",
     "cpuLedStripes": "optional; LED strings on the PPUC/CPU; Time Warp has none",
     "onBrightness": "optional LED field",
     "offBrightness": "optional LED field",
