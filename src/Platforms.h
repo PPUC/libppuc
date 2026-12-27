@@ -18,6 +18,12 @@
 #ifndef PLATFORM_BALLY6803
 #define PLATFORM_BALLY6803 37
 #endif
+#ifndef PLATFORM_NUOVA
+#define PLATFORM_NUOVA 38
+#endif
+#ifndef PLATFORM_HANKIN
+#define PLATFORM_HANKIN 39
+#endif
 #ifndef PLATFORM_SPIKE1
 #define PLATFORM_SPIKE1 52
 #endif
@@ -49,6 +55,8 @@ inline constexpr PlatformName kPlatformNames[] = {
     {"BALLY35", PLATFORM_BALLY35},
     {"BALLY6803", PLATFORM_BALLY6803},
     {"STERN", PLATFORM_STERN},
+    {"NUOVA", PLATFORM_NUOVA},
+    {"HANKIN", PLATFORM_HANKIN},
     {"WHITESTAR", PLATFORM_WHITESTAR},
     {"SAM", PLATFORM_SAM},
     {"SPIKE1", PLATFORM_SPIKE1},

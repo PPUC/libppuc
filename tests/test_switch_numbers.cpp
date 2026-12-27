@@ -49,5 +49,21 @@ TEST_CASE("platforms by name") {
   CHECK(ppuc::PlatformFromName("WPC") == PLATFORM_WPC);
   CHECK(ppuc::PlatformFromName("SAM") == PLATFORM_SAM);
   CHECK(ppuc::PlatformFromName("SPIKE1") == PLATFORM_SPIKE1);
+  CHECK(ppuc::PlatformFromName("NUOVA") == PLATFORM_NUOVA);
+  CHECK(ppuc::PlatformFromName("HANKIN") == PLATFORM_HANKIN);
   CHECK(ppuc::PlatformFromName("something else") == PLATFORM_SYS11);
+}
+
+TEST_CASE("every platform has a name and a number of its own") {
+  for (const ppuc::PlatformName& platform : ppuc::kPlatformNames) {
+    int names = 0;
+    int numbers = 0;
+    for (const ppuc::PlatformName& other : ppuc::kPlatformNames) {
+      if (std::string(platform.name) == other.name) ++names;
+      if (platform.platform == other.platform) ++numbers;
+    }
+    CAPTURE(platform.name);
+    CHECK(names == 1);
+    CHECK(numbers == 1);
+  }
 }
