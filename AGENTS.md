@@ -250,8 +250,8 @@ same shape.
 9. Send all `MappingFrame`s, wait 1 s.
 10. For non-WPC platforms, force GI string 1 to full brightness — older systems
     such as System 6 do not provide useful GI updates through PinMAME. The same
-    reassertion happens in `StartUpdates()`. On Whitestar ppuc follows the ROM's
-    GI relay from there (`src/GiString.h` in ppuc).
+    reassertion happens in `StartUpdates()`. On Whitestar and SAM ppuc follows
+    the ROM's GI relay from there (`src/GiString.h` in ppuc).
 11. Start the `RS485Comm::Run()` background loop.
 
 If config acknowledgments are missing after `RestartFrame`, the host logs the
