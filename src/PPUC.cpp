@@ -1090,9 +1090,9 @@ struct OwnLamps {
   // The LEDs with mixColors; those that mix the same three share one.
   std::map<ppuc::LampMixer::Lamps, uint16_t> numbers;
   // The outputs that follow a GI string, by board and port. To a board they
-  // are lamps, so it needs no firmware for them. A board switches one output
-  // of a number only (io-boards findRegisteredOutput), so the outputs of a
-  // string have a number each there; the next board uses the same ones again.
+  // are lamps, so it needs no firmware for them. Before firmware 0.5.20 a
+  // board switched one output of a number only, so the outputs of a string
+  // have a number each there; the next board uses the same ones again.
   struct GiOutput {
     uint8_t string;
     uint16_t number;

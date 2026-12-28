@@ -597,6 +597,52 @@ TEST_CASE("simulator: outputs follow their GI string") {
 
 // The same insert with mixColors: one lamp on the bus whose color libppuc
 // sends. LED 0 mixes 101, 276 and 339, and lamp 276 still starts its effect.
+
+// Needs firmware 0.5.20: before it a board kept only the last of them.
+TEST_CASE("simulator: outputs that share a number switch together") {
+  if (ppuc_test::SimulatorDir().empty()) {
+    MESSAGE("PPUC_IO_SIM not set: board simulator tests skipped");
+    return;
+  }
+  const auto yaml = [](const std::string& port) {
+    std::string outputs = "pwmOutput:\n";
+    for (const int pin : {15, 20, 21}) {
+      outputs += "  - {description: 'O', type: lamp, number: 5, board: 1, "
+                 "port: " +
+                 std::to_string(pin) +
+                 ", power: 200, minPulseTime: 0, maxPulseTime: 0, "
+                 "holdPower: 0, holdPowerActivationTime: 0, "
+                 "fastFlipSwitch: 0}\n";
+    }
+    return SamYaml(port) + outputs;
+  };
+  TempYaml boards(yaml("unused"));
+  Simulator sim(boards.path());
+  TempYaml game(yaml(sim.Port()));
+  auto ppuc = std::make_unique<PPUC>();
+  ppuc_test::CaptureStdout([&] { ppuc->LoadConfiguration(game.path()); });
+  bool connected = false;
+  ppuc_test::CaptureStdout([&] { connected = ppuc->Connect(); });
+  REQUIRE_MESSAGE(connected, "PPUC::Connect() against the simulator failed");
+  ppuc->StartUpdates();
+
+  for (const bool on : {true, false}) {
+    const size_t mark = sim.Mark();
+    ppuc->SetLampState(5, on ? 1 : 0);
+    for (const int pin : {15, 20, 21}) {
+      CAPTURE(on);
+      CAPTURE(pin);
+      CHECK(!sim.WaitFor(
+                    [&](const std::string& l) {
+                      return IsPin(l, 1, pin) &&
+                             (SimValue(l, "value") != "0") == on;
+                    },
+                    2000, mark)
+                 .empty());
+    }
+  }
+}
+
 TEST_CASE("simulator: an insert mixes its color from three levels") {
   if (ppuc_test::SimulatorDir().empty()) {
     MESSAGE("PPUC_IO_SIM not set: board simulator tests skipped");
