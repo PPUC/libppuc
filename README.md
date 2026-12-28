@@ -66,6 +66,23 @@ pwmOutput:
 application decides whether to use it. `ppuc-pinmame` keeps host-side ball
 search disabled by default because newer ROMs often implement their own search.
 
+An output of type `gi` follows a GI string; its `number` is the string, 1 to 5.
+It is on at any brightness but 0, since an output is not dimmed. Several outputs
+may follow one string, for a playfield whose GI has several circuits:
+
+```yaml
+pwmOutput:
+  -
+    description: 'GI upper left'
+    number: 1
+    board: 3
+    port: 15
+    type: gi
+    power: 255
+```
+
+The boards need no firmware for it: to them it is a lamp.
+
 #### Linux (aarch64)
 ```shell
 platforms/linux/aarch64/external.sh

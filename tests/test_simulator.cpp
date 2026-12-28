@@ -495,6 +495,106 @@ TEST_CASE("simulator: lamp 0 of a Gottlieb lights on a lamp matrix") {
   ppuc->Disconnect();
 }
 
+// Star Trek's GI: one relay on the machine, several circuits on outputs. The
+// one on GPIO 15 is a mid-power output, on while its pin is low.
+std::string GiYaml(const std::string& port, int string = 1) {
+  const auto output = [](const char* type, int number, int board, int pin) {
+    return "  - {description: 'O', type: " + std::string(type) +
+           ", number: " + std::to_string(number) +
+           ", board: " + std::to_string(board) +
+           ", port: " + std::to_string(pin) +
+           ", power: 200, minPulseTime: 0, maxPulseTime: 100, holdPower: 0, "
+           "holdPowerActivationTime: 0, fastFlipSwitch: 0}\n";
+  };
+  return SamYaml(port) + "pwmOutput:\n" + output("gi", string, 1, 15) +
+         output("gi", string, 1, 20) + output("gi", 2, 1, 21) +
+         output("gi", 1, 2, 23) + output("coil", 1, 1, 22) +
+         output("lamp", 1, 1, 23);
+}
+
+TEST_CASE("an output follows a GI string that exists") {
+  CHECK(ppuc_test::LoadAndCaptureError(GiYaml("unused")) == "");
+  for (const int string : {0, 6}) {
+    CHECK(ppuc_test::LoadAndCaptureError(GiYaml("unused", string))
+              .find("GI string " + std::to_string(string)) !=
+          std::string::npos);
+  }
+}
+
+TEST_CASE("simulator: outputs follow their GI string") {
+  if (ppuc_test::SimulatorDir().empty()) {
+    MESSAGE("PPUC_IO_SIM not set: board simulator tests skipped");
+    return;
+  }
+  TempYaml boards(GiYaml("unused"));
+  Simulator sim(boards.path());
+  TempYaml game(GiYaml(sim.Port()));
+  auto ppuc = std::make_unique<PPUC>();
+  ppuc_test::CaptureStdout([&] { ppuc->LoadConfiguration(game.path()); });
+  bool connected = false;
+  ppuc_test::CaptureStdout([&] { connected = ppuc->Connect(); });
+  REQUIRE_MESSAGE(connected, "PPUC::Connect() against the simulator failed");
+
+  // Neither a coil nor a lamp of the game.
+  REQUIRE(ppuc->GetCoils().size() == 2);
+
+  const auto becomes = [&](int pin, bool on, size_t from) {
+    return !sim.WaitFor(
+                   [&](const std::string& l) {
+                     return IsPin(l, 1, pin) &&
+                            (SimValue(l, "value") != "0") == on;
+                   },
+                   2000, from)
+                .empty();
+  };
+  const auto matrixLamp = [&](bool on, size_t from) {
+    return !sim.WaitFor(
+                   [&](const std::string& l) {
+                     return SimValue(l, "board") == "2" &&
+                            ((SimValue(l, "ev") == "lamp" &&
+                              SimValue(l, "on") == (on ? "true" : "false")) ||
+                             (IsPin(l, 2, 23) &&
+                              (SimValue(l, "value") != "0") == on));
+                   },
+                   2000, from)
+                .empty();
+  };
+
+  // On from the start, without game-on: the relay's rest.
+  size_t mark = sim.Mark();
+  ppuc->StartUpdates();
+  CHECK(becomes(15, true, mark));
+  CHECK(becomes(20, true, mark));
+  CHECK(matrixLamp(true, mark));
+  for (const bool on : {false, true}) {
+    CAPTURE(on);
+    mark = sim.Mark();
+    ppuc->SetGIState(1, on ? 3 : 0);
+    CHECK(becomes(15, on, mark));
+    CHECK(becomes(20, on, mark));
+    CHECK(matrixLamp(on, mark));
+  }
+  // The other string, lamp 1 and coil 1 are nobody else's.
+  for (const std::string& l : sim.Lines()) {
+    for (const int pin : {21, 22, 23}) {
+      CHECK_FALSE((IsPin(l, 1, pin) && SimValue(l, "value") != "0"));
+    }
+  }
+  mark = sim.Mark();
+  ppuc->SetGIState(2, 8);
+  CHECK(becomes(21, true, mark));
+  mark = sim.Mark();
+  ppuc->SetLampState(1, 1);
+  CHECK(becomes(23, true, mark));
+  CHECK(sim.WaitFor(
+               [](const std::string& l) {
+                 return SimValue(l, "kind") == "configRefused";
+               },
+               200)
+            .empty());
+  ppuc->Disconnect();
+}
+
 // The same insert with mixColors: one lamp on the bus whose color libppuc
 // sends. LED 0 mixes 101, 276 and 339, and lamp 276 still starts its effect.
 TEST_CASE("simulator: an insert mixes its color from three levels") {

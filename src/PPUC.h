@@ -22,6 +22,7 @@
 #include "PPUC_structs.h"
 #include "yaml-cpp/yaml.h"
 
+#include <array>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -173,6 +174,8 @@ class PPUCAPI PPUC {
   bool SetFastFlipEnabled(int coil, bool enabled);
   bool IsFastFlipEnabled(int coil) const;
   void SetFlippersEnabled(bool enabled);
+  // The LEDs of the string take the brightness, 0 to 8; its outputs (pwmOutput
+  // of type gi) are on at any but 0.
   void SetGIState(int string, int brightness);
 
   // GI color programs, for custom games whose modes have colors. The boards
@@ -349,6 +352,8 @@ class PPUCAPI PPUC {
   uint8_t m_coilHoldFrames = 3;
   bool m_disableFastFlipForTests = false;
   bool m_forceHardReset = false;
+  // The lamps that the outputs of each GI string are to their boards.
+  std::array<std::set<uint16_t>, 5> m_giOutputLamps;
   std::function<bool()> m_beforeConfigurationHook;
   bool m_stoppedBeforeConfiguration = false;
   std::set<uint8_t> m_skippedBoards;

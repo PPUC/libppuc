@@ -1006,12 +1006,21 @@ void ValidateBoardHardware(const YAML::Node& config) {
     const std::string type = item["type"].as<std::string>();
     const ppuc::board::Profile profile = profileOf(board);
     const std::string label = BoardLabel(board, profile.type);
+    if (type == "gi") {
+      const uint32_t string = item["number"].as<uint32_t>();
+      if (string < 1 || string > ppuc::v2::kGiStrings) {
+        ThrowHardwareError(item, path,
+                           "GI string " + std::to_string(string) +
+                               " does not exist; they are 1 to " +
+                               std::to_string(ppuc::v2::kGiStrings));
+      }
+    }
     const uint8_t pin = port > 31 ? 0xFF : static_cast<uint8_t>(port);
 
     if (profile.has(ppuc::board::kCapLampMatrix)) {
       // Lamp drivers with no PWM behind them: a lamp wired to one output is
       // fine, anything else is not.
-      if (type != "lamp") {
+      if (type != "lamp" && type != "gi") {
         ThrowHardwareError(item, path,
                            label + " drives lamps only, not a " + type);
       }
@@ -1070,10 +1079,25 @@ void ValidateBoardHardware(const YAML::Node& config) {
   }
 }
 
-// The LEDs with mixColors. Each is one lamp on the bus, with a number of
-// libppuc's own from 65535 down; LEDs that mix the same three share one.
-struct MixedInserts {
+// Whether an output follows a GI string, its number, instead of a lamp or a
+// coil.
+bool IsGiOutput(const YAML::Node& output) {
+  return output["type"].as<std::string>() == "gi";
+}
+
+// The lamps on the bus that are libppuc's own, numbered from 65535 down.
+struct OwnLamps {
+  // The LEDs with mixColors; those that mix the same three share one.
   std::map<ppuc::LampMixer::Lamps, uint16_t> numbers;
+  // The outputs that follow a GI string, by board and port. To a board they
+  // are lamps, so it needs no firmware for them. A board switches one output
+  // of a number only (io-boards findRegisteredOutput), so the outputs of a
+  // string have a number each there; the next board uses the same ones again.
+  struct GiOutput {
+    uint8_t string;
+    uint16_t number;
+  };
+  std::map<std::pair<uint32_t, uint32_t>, GiOutput> gi;
   // Those of their lamps that start an effect on a board. The boards have to
   // know them; the others stay off the bus.
   std::set<uint16_t> triggers;
@@ -1087,10 +1111,16 @@ struct MixedInserts {
   uint16_t NumberOf(const YAML::Node& led) const {
     return numbers.at(LampsOf(led));
   }
+  static std::pair<uint32_t, uint32_t> PlaceOf(const YAML::Node& output) {
+    return {output["board"].as<uint32_t>(), output["port"].as<uint32_t>()};
+  }
+  uint16_t NumberOfGi(const YAML::Node& output) const {
+    return gi.at(PlaceOf(output)).number;
+  }
 };
 
-MixedInserts PlanMixedInserts(const YAML::Node& config) {
-  MixedInserts mixed;
+OwnLamps PlanOwnLamps(const YAML::Node& config) {
+  OwnLamps mixed;
   std::set<uint32_t> used;
   std::set<uint16_t> triggers;
   const auto effects = [&triggers](const YAML::Node& item) {
@@ -1107,7 +1137,13 @@ MixedInserts PlanMixedInserts(const YAML::Node& config) {
   };
   if (HasSequenceItems(config["pwmOutput"])) {
     for (const YAML::Node& output : config["pwmOutput"]) {
-      used.insert(output["number"].as<uint32_t>());
+      if (IsGiOutput(output)) {
+        mixed.gi.insert_or_assign(
+            OwnLamps::PlaceOf(output),
+            OwnLamps::GiOutput{output["number"].as<uint8_t>(), 0});
+      } else {
+        used.insert(output["number"].as<uint32_t>());
+      }
       effects(output);
     }
   }
@@ -1116,33 +1152,46 @@ MixedInserts PlanMixedInserts(const YAML::Node& config) {
       used.insert(lamp["number"].as<uint32_t>());
     }
   }
-  if (!HasSequenceItems(config["ledStripes"])) {
-    return mixed;
-  }
-  for (const YAML::Node& stripe : config["ledStripes"]) {
-    effects(stripe);
-    if (!HasSequenceItems(stripe["lamps"])) {
-      continue;
-    }
-    for (const YAML::Node& led : stripe["lamps"]) {
-      if (FollowsThreeLamps(led)) {
-        const RgbLamps lamps = ReadRgbLamps(led);
-        used.insert({lamps.red, lamps.green, lamps.blue});
-        if (MixesColors(led)) {
-          mixed.numbers.emplace(MixedInserts::LampsOf(led), 0);
+  if (HasSequenceItems(config["ledStripes"])) {
+    for (const YAML::Node& stripe : config["ledStripes"]) {
+      effects(stripe);
+      if (!HasSequenceItems(stripe["lamps"])) {
+        continue;
+      }
+      for (const YAML::Node& led : stripe["lamps"]) {
+        if (FollowsThreeLamps(led)) {
+          const RgbLamps lamps = ReadRgbLamps(led);
+          used.insert({lamps.red, lamps.green, lamps.blue});
+          if (MixesColors(led)) {
+            mixed.numbers.emplace(OwnLamps::LampsOf(led), 0);
+          }
+        } else {
+          used.insert(led["number"].as<uint32_t>());
         }
-      } else {
-        used.insert(led["number"].as<uint32_t>());
       }
     }
   }
   used.insert(triggers.begin(), triggers.end());
   uint32_t next = 0xFFFF;
-  for (auto& [lamps, number] : mixed.numbers) {
+  const auto take = [&] {
     while (used.count(next) != 0) {
       --next;
     }
-    number = static_cast<uint16_t>(next--);
+    return static_cast<uint16_t>(next--);
+  };
+  // A string's first, second, ... output on any board.
+  std::map<std::pair<uint8_t, size_t>, uint16_t> giNumbers;
+  std::map<std::pair<uint32_t, uint8_t>, size_t> giCounts;
+  for (auto& [place, output] : mixed.gi) {
+    const size_t nth = giCounts[{place.first, output.string}]++;
+    const auto [it, added] = giNumbers.try_emplace({output.string, nth}, 0);
+    if (added) {
+      it->second = take();
+    }
+    output.number = it->second;
+  }
+  for (auto& [lamps, number] : mixed.numbers) {
+    number = take();
     for (const uint16_t lamp : lamps) {
       if (triggers.count(lamp) != 0) {
         mixed.triggers.insert(lamp);
@@ -1168,7 +1217,7 @@ ppuc::LampNumbers AssignLampNumbers(const YAML::Node& config) {
     lamps.insert(static_cast<uint16_t>(number));
   };
   if (HasSequenceItems(config["ledStripes"])) {
-    const MixedInserts mixed = PlanMixedInserts(config);
+    const OwnLamps mixed = PlanOwnLamps(config);
     strings.insert(mixed.triggers.begin(), mixed.triggers.end());
     for (const YAML::Node& stripe : config["ledStripes"]) {
       if (!HasSequenceItems(stripe["lamps"])) {
@@ -1201,6 +1250,9 @@ ppuc::LampNumbers AssignLampNumbers(const YAML::Node& config) {
       if (output["type"].as<std::string>() == "lamp") {
         add(drivers, output, "number");
       }
+    }
+    for (const auto& [place, output] : PlanOwnLamps(config).gi) {
+      drivers.insert(output.number);
     }
   }
 
@@ -1730,9 +1782,15 @@ void PPUC::LoadConfiguration(const char* configFile) {
   {
     std::lock_guard<std::mutex> lock(m_lampMixerMutex);
     m_pLampMixer->Clear();
-    const MixedInserts mixed = PlanMixedInserts(m_ppucConfig);
-    for (const auto& [lamps, number] : mixed.numbers) {
+    const OwnLamps own = PlanOwnLamps(m_ppucConfig);
+    for (const auto& [lamps, number] : own.numbers) {
       m_pLampMixer->Add(number, lamps);
+    }
+    m_giOutputLamps.fill({});
+    for (const auto& [place, output] : own.gi) {
+      if (output.string >= 1 && output.string <= m_giOutputLamps.size()) {
+        m_giOutputLamps[output.string - 1].insert(output.number);
+      }
     }
   }
   if (HasSequenceItems(m_ppucConfig["ledStripes"])) {
@@ -2006,7 +2064,8 @@ uint32_t ResolvePwmType(const std::string& type) {
   if (type == "flasher") {
     return PWM_TYPE_FLASHER;
   }
-  if (type == "lamp") {
+  // An output that follows a GI string is a lamp to its board (OwnLamps).
+  if (type == "lamp" || type == "gi") {
     return PWM_TYPE_LAMP;
   }
   if (type == "motor") {
@@ -2472,7 +2531,7 @@ void PPUC::SendLedConfigBlock(const YAML::Node& items, uint32_t type,
       if (type == LED_TYPE_LAMP && FollowsThreeLamps(n_item)) {
         const RgbLamps lamps = ReadRgbLamps(n_item);
         if (MixesColors(n_item)) {
-          number = onBus(PlanMixedInserts(m_ppucConfig).NumberOf(n_item));
+          number = onBus(PlanOwnLamps(m_ppucConfig).NumberOf(n_item));
         } else {
           sentType = LED_TYPE_RGB_LAMPS;
           number = RgbLampsPack(static_cast<uint8_t>(onBus(lamps.red)),
@@ -2716,6 +2775,7 @@ bool PPUC::Connect() {
     }
 
     const YAML::Node& pwmOutput = m_ppucConfig["pwmOutput"];
+    const OwnLamps ownLamps = PlanOwnLamps(m_ppucConfig);
     if (HasSequenceItems(pwmOutput)) {
       for (YAML::Node n_pwmOutput : pwmOutput) {
         if (isSkippedBoard(n_pwmOutput["board"].as<uint8_t>())) {
@@ -2723,7 +2783,9 @@ bool PPUC::Connect() {
         }
         std::string c_type = n_pwmOutput["type"].as<std::string>();
         const uint16_t number = n_pwmOutput["number"].as<uint16_t>();
-        if (strcmp(c_type.c_str(), "lamp") == 0) {
+        if (IsGiOutput(n_pwmOutput)) {
+          lampNumbers.insert(ownLamps.NumberOfGi(n_pwmOutput));
+        } else if (strcmp(c_type.c_str(), "lamp") == 0) {
           lampNumbers.insert(number);
         } else {
           coilNumbers.insert(number);
@@ -2743,7 +2805,7 @@ bool PPUC::Connect() {
 
     const YAML::Node& ledStripes = m_ppucConfig["ledStripes"];
     if (HasSequenceItems(ledStripes)) {
-      const MixedInserts mixed = PlanMixedInserts(m_ppucConfig);
+      const OwnLamps& mixed = ownLamps;
       lampNumbers.insert(mixed.triggers.begin(), mixed.triggers.end());
       for (YAML::Node n_ledStripe : ledStripes) {
         if (isSkippedBoard(n_ledStripe["board"].as<uint8_t>())) {
@@ -2949,7 +3011,10 @@ bool PPUC::Connect() {
         m_pRS485Comm->SendConfigEvent(new ConfigEvent(
             n_pwmOutput["board"].as<uint8_t>(), (uint8_t)CONFIG_TOPIC_PWM,
             index++, (uint8_t)CONFIG_TOPIC_NUMBER,
-            n_pwmOutput["type"].as<std::string>() == "lamp"
+            IsGiOutput(n_pwmOutput)
+                ? m_pRS485Comm->LampNumberOnBus(
+                      ownLamps.NumberOfGi(n_pwmOutput))
+            : n_pwmOutput["type"].as<std::string>() == "lamp"
                 ? m_pRS485Comm->LampNumberOnBus(
                       n_pwmOutput["number"].as<uint16_t>())
                 : n_pwmOutput["number"].as<uint32_t>()));
@@ -3094,6 +3159,11 @@ bool PPUC::Connect() {
               return false;
             }
           }
+        }
+
+        if (IsGiOutput(n_pwmOutput)) {
+          // Neither a coil nor a lamp to whoever lists or tests those.
+          continue;
         }
 
         m_coils.push_back(
@@ -3648,6 +3718,10 @@ void PPUC::SetGIState(int string, int brightness) {
   m_pRS485Comm->QueueEvent(new Event(
       EVENT_SOURCE_GI, static_cast<uint16_t>(string),
       ppuc::v2::ClampGiLevel(giBrightness)));
+  for (const uint16_t lamp : m_giOutputLamps[string - 1]) {
+    m_pRS485Comm->QueueEvent(
+        new Event(EVENT_SOURCE_LIGHT, lamp, giBrightness > 0 ? 1 : 0));
+  }
 }
 
 static_assert(+PPUC_GI_EFFECT_DEFAULT == +ppuc::v2::kGiEffectDefault &&
